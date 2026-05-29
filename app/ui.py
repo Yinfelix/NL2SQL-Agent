@@ -375,10 +375,7 @@ def _handle_user_question(orchestrator: NL2SQLOrchestrator, question: str, opera
         if response is not None:
             st.markdown(f'<div class="anim-fade-up">{_format_assistant_message(response)}</div>', unsafe_allow_html=True)
             if _should_render_result_table(response):
-                result_frame = pd.DataFrame(
-                    list(response.execution.rows),
-                    columns=list(response.execution.columns),
-                )
+                result_frame = _build_result_frame(response)
                 st.dataframe(result_frame, width="stretch")
 
     if response is None:
@@ -419,10 +416,7 @@ def _render_chat_history() -> None:
             )
             if response is None or not _should_render_result_table(response):
                 return
-            result_frame = pd.DataFrame(
-                list(response.execution.rows),
-                columns=list(response.execution.columns),
-            )
+            result_frame = _build_result_frame(response)
             st.dataframe(result_frame, width="stretch")
 
     if n <= 3:
@@ -627,6 +621,27 @@ def _build_execution_status_badge(response: NL2SQLResponse) -> str:
     else:
         label = "执行失败"
         return f'<div class="exec-status-badge error">{label}</div>'
+
+
+def _build_result_frame(response: NL2SQLResponse) -> pd.DataFrame:
+    execution = response.execution
+    if execution is None:
+        return pd.DataFrame()
+    return pd.DataFrame(
+        list(execution.rows),
+        columns=_make_unique_column_names(list(execution.columns)),
+    )
+
+
+def _make_unique_column_names(columns: list[str]) -> list[str]:
+    counts: dict[str, int] = {}
+    unique_columns: list[str] = []
+    for index, column in enumerate(columns, start=1):
+        base_name = str(column or "").strip() or f"column_{index}"
+        current_count = counts.get(base_name, 0) + 1
+        counts[base_name] = current_count
+        unique_columns.append(base_name if current_count == 1 else f"{base_name}_{current_count}")
+    return unique_columns
 
 
 def _inject_custom_styles() -> None:
