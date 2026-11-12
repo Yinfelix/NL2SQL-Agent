@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from app.ui import _format_assistant_message, _make_unique_column_names
+from app.ui import _build_chat_history_export, _format_assistant_message, _make_unique_column_names
 from core.models import NL2SQLResponse, PipelineResult, QueryAnalysis, RoutedDatabase, ValidationResult
 
 
@@ -40,6 +40,17 @@ class UITestCase(unittest.TestCase):
         self.assertIn("数据库：&lt;Demo&gt;", message)
         self.assertIn("候选表：无", message)
         self.assertIn("自动限制为 100 行", message)
+
+    def test_chat_history_export_keeps_user_and_assistant_messages(self) -> None:
+        exported = _build_chat_history_export(
+            [
+                {"role": "user", "content": "查一下客户"},
+                {"role": "assistant", "content": "查询完成"},
+            ]
+        )
+
+        self.assertIn("用户：\n查一下客户", exported)
+        self.assertIn("助手：\n查询完成", exported)
 
 
 if __name__ == "__main__":

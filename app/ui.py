@@ -67,6 +67,7 @@ def _render_chat_area(orchestrator: NL2SQLOrchestrator, settings, operation_mode
 
     _render_chat_history()
     _render_compound_retry(orchestrator)
+    _render_download_actions()
 
     ocr = _check_ocr_status()
     if not ocr["ok"]:
@@ -691,6 +692,52 @@ def _format_assistant_message(response: NL2SQLResponse) -> str:
         lines.append(f'\n```sql\n{response.final_sql}\n```')
         lines.append('</div>')
     return "\n\n".join(lines)
+
+
+def _render_download_actions() -> None:
+    history = st.session_state["chat_history"]
+    response: NL2SQLResponse | None = st.session_state.get("latest_response")
+    if not history and response is None:
+        return
+
+    download_columns = st.columns(3)
+    with download_columns[0]:
+        st.download_button(
+            "导出对话记录",
+            data=_build_chat_history_export(history),
+            file_name="nl2sql-chat-history.txt",
+            mime="text/plain",
+            key="download_chat_history",
+        )
+    if response is None:
+        return
+    with download_columns[1]:
+        if response.final_sql:
+            st.download_button(
+                "下载 SQL",
+                data=response.final_sql,
+                file_name="nl2sql-query.sql",
+                mime="text/sql",
+                key="download_query_sql",
+            )
+    execution = response.execution
+    if execution is not None and execution.succeeded and execution.columns:
+        with download_columns[2]:
+            result_frame = _build_result_frame(response)
+            st.download_button(
+                "导出结果 CSV",
+                data=result_frame.to_csv(index=False).encode("utf-8-sig"),
+                file_name="nl2sql-results.csv",
+                mime="text/csv",
+                key="download_query_results",
+            )
+
+
+def _build_chat_history_export(history: list[dict[str, object]]) -> str:
+    return "\n\n".join(
+        f"{'用户' if message.get('role') == 'user' else '助手'}：\n{message.get('content', '')}"
+        for message in history
+    )
 
 
 def _build_execution_status_badge(response: NL2SQLResponse) -> str:
