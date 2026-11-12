@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import html
 import sqlite3
 import time
 from dataclasses import replace
@@ -675,6 +676,16 @@ def _format_assistant_message(response: NL2SQLResponse) -> str:
     status_html = _build_execution_status_badge(response)
     lines = [status_html] if status_html else []
     lines.append(response.answer_text.strip() or "当前没有可展示的回答。")
+    routed_database = response.pipeline.routed_database
+    if routed_database is not None:
+        matched_tables = ", ".join(hit.table_name for hit in response.pipeline.retrievals[:3]) or "无"
+        lines.append(
+            "<small>"
+            f"数据库：{html.escape(routed_database.display_name)} · "
+            f"候选表：{html.escape(matched_tables)} · "
+            "排序查询未指定 LIMIT 时自动限制为 100 行"
+            "</small>"
+        )
     if response.final_sql:
         lines.append(f'<div class="gemini-result-card"><div class="gemini-result-label">最终 SQL</div>')
         lines.append(f'\n```sql\n{response.final_sql}\n```')
