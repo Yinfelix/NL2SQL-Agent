@@ -10,7 +10,7 @@ from app.config import get_settings
 from app.orchestrator import NL2SQLOrchestrator
 from core.local_db_assets import build_local_database_assets, delete_local_database_assets
 from core.llm_client import LLMCallResult, LLMResponse
-from core.models import AgentTrace, GenerationDiagnostics, OPERATION_MODE_DDL, OPERATION_MODE_DML, SQLDraft
+from core.models import AgentTrace, GenerationDiagnostics, OPERATION_MODE_AUTO, OPERATION_MODE_DDL, OPERATION_MODE_DML, SQLDraft
 from core.sql_validator import SQLValidator
 
 
@@ -367,6 +367,31 @@ class OperationModePipelineTestCase(unittest.TestCase):
         finally:
             connection.close()
         self.assertEqual(row, ("Student",))
+
+    def test_auto_mode_ddl_waits_for_confirmation_before_execution(self) -> None:
+        self.orchestrator.generation_agents[self.orchestrator.default_database_id] = _StubGenerationAgent(
+            "CREATE TABLE AutoCourse (course_id INTEGER PRIMARY KEY);"
+        )
+
+        response = self.orchestrator.answer_question(
+            "创建 AutoCourse 表",
+            operation_mode=OPERATION_MODE_AUTO,
+        )
+
+        self.assertTrue(response.validation.is_valid)
+        self.assertEqual(response.validation.statement_type, "create")
+        self.assertIsNotNone(response.execution_confirmation)
+        assert response.execution_confirmation is not None
+        self.assertTrue(response.execution_confirmation.required)
+        self.assertFalse(response.execution_confirmation.confirmed)
+        self.assertIsNotNone(response.execution)
+        assert response.execution is not None
+        self.assertFalse(response.execution.succeeded)
+
+        confirmed_response = self.orchestrator.confirm_ddl_response(response)
+        self.assertIsNotNone(confirmed_response.execution)
+        assert confirmed_response.execution is not None
+        self.assertTrue(confirmed_response.execution.succeeded)
 
     def test_generation_failure_short_circuits_after_generation(self) -> None:
         self.orchestrator.generation_agents[self.orchestrator.default_database_id] = _FailingGenerationAgent(

@@ -489,9 +489,10 @@ class NL2SQLOrchestrator:
         yield "final", response
 
     def _requires_ddl_confirmation(self, operation_mode: str, statement_type: str | None) -> bool:
-        if operation_mode == OPERATION_MODE_AUTO:
-            return False
-        return operation_mode == OPERATION_MODE_DDL and statement_type in {"create", "alter", "drop"}
+        return (
+            operation_mode in {OPERATION_MODE_AUTO, OPERATION_MODE_DDL}
+            and statement_type in {"create", "alter", "drop"}
+        )
 
     def _execute_sql(
         self,
