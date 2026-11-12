@@ -65,6 +65,7 @@ def _render_chat_area(orchestrator: NL2SQLOrchestrator, settings, operation_mode
         _render_ddl_confirmation(orchestrator, pending)
 
     _render_chat_history()
+    _render_compound_retry(orchestrator)
 
     ocr = _check_ocr_status()
     if not ocr["ok"]:
@@ -318,9 +319,90 @@ def _handle_compound_task(orchestrator: NL2SQLOrchestrator, question: str, plan:
         "content": f"{status_badge}\n\n{_format_compound_message(question, sub_results)}",
         "response": dummy_response,
     })
+    _save_compound_retry(question, plan, operation_mode, sub_results)
     # refresh DB summary if any DDL/DML modified the schema/data
     if any(sr.succeeded and sr.statement_type in ("create", "alter", "drop", "insert", "update", "delete") for sr in sub_results):
         _refresh_current_database_summary(orchestrator, dummy_response)
+
+
+def _save_compound_retry(question: str, plan: list[str], operation_mode: str, sub_results: tuple) -> None:
+    failed_index = next((index for index, result in enumerate(sub_results) if not result.succeeded), None)
+    if failed_index is None or failed_index >= len(plan):
+        st.session_state.pop("compound_retry", None)
+        return
+    st.session_state["compound_retry"] = {
+        "question": question,
+        "plan": plan,
+        "operation_mode": operation_mode,
+        "results": sub_results,
+        "failed_index": failed_index,
+    }
+
+
+def _render_compound_retry(orchestrator: NL2SQLOrchestrator) -> None:
+    retry = st.session_state.get("compound_retry")
+    if retry is None:
+        return
+    plan = retry["plan"]
+    failed_index = retry["failed_index"]
+    st.info(f"复合任务在第 {failed_index + 1} 步中断：{plan[failed_index]}")
+    if not st.button("从失败步骤继续", key="resume_compound_task"):
+        return
+
+    question = retry["question"]
+    operation_mode = retry["operation_mode"]
+    results = ()
+    progress = st.empty()
+    for event_type, payload in orchestrator.execute_compound_stream(
+        question,
+        plan,
+        operation_mode,
+        start_index=failed_index,
+        prior_results=tuple(retry["results"][:failed_index]),
+    ):
+        if event_type == "step_start":
+            index, total, description = payload
+            progress.caption(f"继续执行步骤 {index}/{total}：{description}")
+        elif event_type == "step_done":
+            result = payload
+            status = "✓" if result.succeeded else "✗"
+            st.caption(f"{status} {result.description}：{result.message[:100]}")
+        elif event_type == "done":
+            results = payload
+    progress.empty()
+
+    succeeded = sum(1 for result in results if result.succeeded)
+    failed = len(results) - succeeded
+    all_ok = failed == 0 and len(results) == len(plan)
+    answer = (
+        f"复合任务完成：{succeeded} 步全部成功。"
+        if all_ok
+        else f"复合任务：{succeeded} 步成功，{failed} 步失败（已中断）。"
+    )
+    response = NL2SQLResponse(
+        pipeline=PipelineResult(
+            analysis=QueryAnalysis(original_question=question, normalized_question=question, tokens=()),
+            retrievals=(),
+            example_candidates=(),
+            operation_mode=operation_mode,
+        ),
+        prompt="",
+        draft=None,
+        validation=ValidationResult(is_valid=all_ok, message=answer),
+        execution=QueryExecution(succeeded=all_ok, sql="", error_message=None if all_ok else answer),
+        answer_text=answer,
+        sub_results=results,
+        operation_mode=operation_mode,
+    )
+    st.session_state["latest_response"] = response
+    st.session_state["chat_history"].append({
+        "role": "assistant",
+        "content": f"{_build_execution_status_badge(response)}\n\n{_format_compound_message(question, results)}",
+        "response": response,
+    })
+    _save_compound_retry(question, plan, operation_mode, results)
+    if any(result.succeeded and result.statement_type in ("create", "alter", "drop", "insert", "update", "delete") for result in results):
+        _refresh_current_database_summary(orchestrator, response)
 
 
 def _format_compound_message(question: str, sub_results: tuple) -> str:
@@ -583,6 +665,7 @@ def _init_session_state() -> None:
     st.session_state.setdefault("selected_database", None)
     st.session_state.setdefault("active_database_name", None)
     st.session_state.setdefault("pending_ddl_response", None)
+    st.session_state.setdefault("compound_retry", None)
     st.session_state.setdefault("sidebar_open", False)
     st.session_state.setdefault("last_image_token", None)
     st.session_state.setdefault("image_upload_counter", 0)
@@ -1415,6 +1498,7 @@ def _reset_chat_history(database_name: str) -> None:
         }
     ]
     st.session_state["latest_response"] = None
+    st.session_state.pop("compound_retry", None)
 
 
 def _sync_database_context(settings) -> None:

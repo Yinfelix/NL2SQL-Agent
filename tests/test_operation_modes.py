@@ -5,12 +5,14 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from app.config import get_settings
 from app.orchestrator import NL2SQLOrchestrator
 from core.local_db_assets import build_local_database_assets, delete_local_database_assets
 from core.llm_client import LLMCallResult, LLMResponse
-from core.models import AgentTrace, GenerationDiagnostics, OPERATION_MODE_AUTO, OPERATION_MODE_DDL, OPERATION_MODE_DML, SQLDraft
+from core.models import AgentTrace, GenerationDiagnostics, OPERATION_MODE_AUTO, OPERATION_MODE_DDL, OPERATION_MODE_DML, QueryExecution, SQLDraft, SubTaskResult
 from core.sql_validator import SQLValidator
 
 
@@ -392,6 +394,38 @@ class OperationModePipelineTestCase(unittest.TestCase):
         self.assertIsNotNone(confirmed_response.execution)
         assert confirmed_response.execution is not None
         self.assertTrue(confirmed_response.execution.succeeded)
+
+    def test_compound_stream_resumes_after_completed_steps(self) -> None:
+        prior_result = SubTaskResult(
+            index=1,
+            description="第一步",
+            sql="CREATE TABLE FirstStep (id INTEGER)",
+            succeeded=True,
+            message="完成",
+            statement_type="create",
+        )
+        response = SimpleNamespace(
+            execution=QueryExecution(succeeded=True, sql="SELECT 1", statement_type="select"),
+            final_sql="SELECT 1",
+            answer_text="完成",
+        )
+
+        with patch.object(self.orchestrator, "execute_subtask", return_value=response) as execute_subtask:
+            events = list(
+                self.orchestrator.execute_compound_stream(
+                    "复合任务",
+                    ["第一步", "第二步", "第三步"],
+                    OPERATION_MODE_DDL,
+                    start_index=1,
+                    prior_results=(prior_result,),
+                )
+            )
+
+        execute_subtask.assert_any_call("第二步", OPERATION_MODE_DDL)
+        execute_subtask.assert_any_call("第三步", OPERATION_MODE_DDL)
+        done_results = next(payload for event_type, payload in events if event_type == "done")
+        self.assertEqual([result.index for result in done_results], [1, 2, 3])
+        self.assertEqual(done_results[0], prior_result)
 
     def test_generation_failure_short_circuits_after_generation(self) -> None:
         self.orchestrator.generation_agents[self.orchestrator.default_database_id] = _FailingGenerationAgent(

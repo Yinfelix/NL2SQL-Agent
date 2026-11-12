@@ -614,11 +614,18 @@ class NL2SQLOrchestrator:
                 final = self.confirm_ddl_response(final)
         return final
 
-    def execute_compound_stream(self, question: str, plan: list[str], operation_mode: str):
+    def execute_compound_stream(
+        self,
+        question: str,
+        plan: list[str],
+        operation_mode: str,
+        start_index: int = 0,
+        prior_results: tuple[SubTaskResult, ...] = (),
+    ):
         yield "plan", plan
-        results: list[SubTaskResult] = []
-        overall_failed = False
-        for i, desc in enumerate(plan):
+        results = list(prior_results)
+        for i in range(start_index, len(plan)):
+            desc = plan[i]
             yield "step_start", (i + 1, len(plan), desc)
             try:
                 resp = self.execute_subtask(desc, operation_mode)
@@ -637,7 +644,6 @@ class NL2SQLOrchestrator:
                 results.append(sr)
                 yield "step_done", sr
                 if not sr.succeeded:
-                    overall_failed = True
                     break
             except Exception as exc:
                 sr = SubTaskResult(
@@ -646,6 +652,5 @@ class NL2SQLOrchestrator:
                 )
                 results.append(sr)
                 yield "step_done", sr
-                overall_failed = True
                 break
         yield "done", tuple(results)
