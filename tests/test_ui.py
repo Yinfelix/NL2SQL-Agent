@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import sqlite3
+import tempfile
 import unittest
+from pathlib import Path
 
-from app.ui import _build_chat_history_export, _format_assistant_message, _make_unique_column_names
+from app.ui import _build_chat_history_export, _format_assistant_message, _make_unique_column_names, _validate_sqlite_database
 from core.models import NL2SQLResponse, PipelineResult, QueryAnalysis, RoutedDatabase, ValidationResult
 
 
@@ -51,6 +54,22 @@ class UITestCase(unittest.TestCase):
 
         self.assertIn("用户：\n查一下客户", exported)
         self.assertIn("助手：\n查询完成", exported)
+
+    def test_sqlite_upload_validation_checks_header_and_integrity(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "valid.sqlite"
+            connection = sqlite3.connect(database_path)
+            try:
+                connection.execute("CREATE TABLE sample (id INTEGER)")
+            finally:
+                connection.close()
+
+            _validate_sqlite_database(database_path)
+
+            invalid_path = Path(directory) / "invalid.sqlite"
+            invalid_path.write_bytes(b"not a database")
+            with self.assertRaisesRegex(ValueError, "不是有效的 SQLite"):
+                _validate_sqlite_database(invalid_path)
 
 
 if __name__ == "__main__":

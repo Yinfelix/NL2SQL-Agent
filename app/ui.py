@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import io
 import html
+import re
 import sqlite3
+import tempfile
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -1278,6 +1280,73 @@ def _resolve_active_settings(base_settings):
     )
 
 
+def _import_uploaded_database(filename: str, content, settings) -> Path:
+    safe_name = re.sub(r"[\x00-\x1f<>:\"/\\|?*]+", "_", filename).strip(" .")
+    if not safe_name or Path(safe_name).suffix.lower() not in {".sqlite", ".db"}:
+        raise ValueError("请使用有效的 .sqlite 或 .db 文件名")
+
+    LOCAL_DATABASE_DIR.mkdir(parents=True, exist_ok=True)
+    original = Path(safe_name)
+    suffix_index = 1
+    while True:
+        candidate_name = (
+            f"{original.stem}_{suffix_index}{original.suffix}"
+            if suffix_index > 1
+            else original.name
+        )
+        save_path = LOCAL_DATABASE_DIR / candidate_name
+        try:
+            with save_path.open("xb"):
+                pass
+            break
+        except FileExistsError:
+            suffix_index += 1
+
+    temporary_path: Path | None = None
+    published = False
+    assets_built = False
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            prefix=".upload-",
+            suffix=original.suffix,
+            dir=LOCAL_DATABASE_DIR,
+            delete=False,
+        ) as temporary_file:
+            temporary_path = Path(temporary_file.name)
+            temporary_file.write(content)
+
+        _validate_sqlite_database(temporary_path)
+        temporary_path.replace(save_path)
+        published = True
+        build_local_database_assets(save_path, settings=settings)
+        assets_built = True
+        return save_path
+    finally:
+        if temporary_path is not None and temporary_path.exists():
+            temporary_path.unlink()
+        if published and not assets_built:
+            delete_local_database_assets(save_path)
+            if save_path.exists():
+                save_path.unlink()
+        elif not published and save_path.exists():
+            save_path.unlink()
+
+
+def _validate_sqlite_database(database_path: Path) -> None:
+    with database_path.open("rb") as database_file:
+        if database_file.read(16) != b"SQLite format 3\x00":
+            raise ValueError("文件不是有效的 SQLite 数据库")
+
+    connection = sqlite3.connect(str(database_path))
+    try:
+        result = connection.execute("PRAGMA quick_check").fetchone()
+    finally:
+        connection.close()
+    if result is None or result[0] != "ok":
+        raise ValueError("SQLite 数据库完整性检查未通过")
+
+
 def _render_database_resource_panel(settings) -> None:
     if st.session_state.get("database_notice"):
         st.success(st.session_state.pop("database_notice"))
@@ -1318,19 +1387,20 @@ def _render_database_resource_panel(settings) -> None:
     if uploaded is not None:
         upload_token = f"{uploaded.name}:{uploaded.size}"
         if upload_token != st.session_state.get("last_uploaded_token"):
-            save_path = LOCAL_DATABASE_DIR / uploaded.name
-            with st.spinner(f"正在导入 {uploaded.name} ..."):
-                save_path.write_bytes(uploaded.getbuffer())
-                build_local_database_assets(save_path, settings=settings)
-                clear_schema_loader_caches()
-                st.session_state["last_uploaded_token"] = upload_token
-                st.session_state["selected_database"] = str(save_path)
-                st.session_state["active_database_name"] = save_path.stem
-                st.session_state["database_notice"] = f"已导入数据库 {uploaded.name}，并生成 schema metadata"
-                _reset_chat_history(save_path.stem)
-            st.success(f"✓ 已导入 {uploaded.name}")
-            time.sleep(0.4)
-            st.rerun()
+            try:
+                with st.spinner(f"正在导入 {uploaded.name} ..."):
+                    save_path = _import_uploaded_database(uploaded.name, uploaded.getbuffer(), settings)
+                    clear_schema_loader_caches()
+                    st.session_state["last_uploaded_token"] = upload_token
+                    st.session_state["selected_database"] = str(save_path)
+                    st.session_state["active_database_name"] = save_path.stem
+                    st.session_state["database_notice"] = f"已导入数据库 {save_path.name}，并生成 schema metadata"
+                    _reset_chat_history(save_path.stem)
+                st.success(f"✓ 已导入 {save_path.name}")
+                time.sleep(0.4)
+                st.rerun()
+            except (OSError, sqlite3.Error, ValueError) as error:
+                st.error(f"数据库导入失败：{error}")
 
     refresh_col, delete_col = st.columns(2)
     with refresh_col:
