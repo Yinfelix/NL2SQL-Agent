@@ -61,6 +61,38 @@ class SQLPipelineTestCase(unittest.TestCase):
         assert response.execution is not None
         self.assertTrue(response.execution.succeeded)
 
+    def test_golden_queries_match_expected_tables_and_result_shape(self) -> None:
+        cases = (
+            (
+                "消费最高的 5 位客户是谁",
+                ("Customer", "Invoice"),
+                ("CustomerName", "TotalSpent"),
+            ),
+            (
+                "帮我查一下最火的5个专辑",
+                ("Album", "Track", "InvoiceLine"),
+                ("AlbumTitle", "PurchaseCount", "Revenue"),
+            ),
+        )
+
+        for question, expected_tables, expected_columns in cases:
+            with self.subTest(question=question):
+                response = self.orchestrator.answer_question(question)
+
+                self.assertTrue(response.validation.is_valid)
+                self.assertIsNotNone(response.final_sql)
+                assert response.final_sql is not None
+                self.assertTrue(response.final_sql.upper().startswith("SELECT"))
+                for table in expected_tables:
+                    self.assertIn(table.lower(), response.final_sql.lower())
+                self.assertIn("LIMIT 5", response.final_sql.upper())
+                self.assertIsNotNone(response.execution)
+                assert response.execution is not None
+                self.assertTrue(response.execution.succeeded)
+                self.assertEqual(response.execution.row_count, 5)
+                for column in expected_columns:
+                    self.assertIn(column, response.execution.columns)
+
     def test_validator_blocks_write_statement(self) -> None:
         result = self.validator.validate("DELETE FROM Customer;")
 
