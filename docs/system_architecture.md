@@ -18,8 +18,6 @@ flowchart LR
 
     subgraph app[应用编排层]
         orchestrator[Agent Orchestrator<br/>查询流程编排]
-        memory[Conversation Context<br/>多轮上下文与查询历史]
-        logger[Logs and Metrics<br/>日志与观测]
     end
 
     subgraph core[核心能力层]
@@ -29,13 +27,12 @@ flowchart LR
         builder[Prompt Builder<br/>上下文构造]
         generator[SQL Generator<br/>候选 SQL 生成]
         validator[SQL Validator<br/>AST 与安全校验]
-        repairer[SQL Repairer<br/>错误修正]
         executor[SQL Executor<br/>查询执行]
-        explainer[Result Explainer<br/>结果解释与图表建议]
+        explainer[Result Explainer<br/>结果解释]
     end
 
     subgraph data[数据与知识层]
-        db[(Demo Database<br/>SQLite or DuckDB)]
+        db[(SQLite Database)]
         metadata[(Schema Metadata<br/>表字段注释/别名)]
         semantic[(Semantic Layer<br/>指标/维度/同义词)]
         examples[(Few-shot Examples<br/>问答样例库)]
@@ -47,7 +44,6 @@ flowchart LR
 
     user --> ui
     ui --> orchestrator
-    orchestrator <--> memory
     orchestrator --> analyzer
     analyzer --> retriever
     analyzer --> mapper
@@ -61,21 +57,16 @@ flowchart LR
     llm --> generator
     generator --> validator
     validator -->|通过| executor
-    validator -->|失败| repairer
-    repairer --> builder
     executor --> db
     db --> executor
     executor --> explainer
     explainer --> orchestrator
     orchestrator --> ui
-    orchestrator --> logger
-    validator --> logger
-    executor --> logger
 ```
 
 ## 图中重点说明
 
-### 1. 不是单次直出 SQL
+### 1. 分阶段生成并校验 SQL
 
 系统不是“问题直接丢给模型”，而是先经过：
 
@@ -84,15 +75,14 @@ flowchart LR
 - 语义映射
 - prompt 构造
 - SQL 校验
-- 执行反馈修正
 
-这体现了项目的技术深度。
+当前校验失败会返回诊断信息并终止执行；自动修复能力暂未接入主流程。
 
-### 2. 校验与修正形成闭环
+### 2. 执行与确认
 
-SQL Validator 失败后不会直接结束，而是进入 SQL Repairer，再回到 Prompt Builder 和 SQL Generator 继续修复。这是系统稳定性的关键设计。
+SQLite 执行器运行通过校验的单条 SQL。DDL 操作在界面确认后执行；复合任务会先展示计划，再按步骤顺序执行，失败时停止后续步骤。
 
-### 3. 数据层不是只有数据库
+### 3. 数据层包含业务上下文
 
 除了数据库本身，系统还依赖：
 
@@ -102,13 +92,15 @@ SQL Validator 失败后不会直接结束，而是进入 SQL Repairer，再回�
 
 这三部分共同构成“不是纯 API 调用”的核心上下文系统。
 
-### 4. 适合课程展示
+### 4. 扩展边界
 
-这张图同时体现了：
+当前主执行路径使用 SQLite。Conversation persistence、日志指标和自动 SQL 修复尚未接入主流程，不在图中作为现有能力展示。
+
+这张图体现了：
 
 - 分层架构
 - 核心模块
-- 数据流闭环
-- 错误恢复机制
+- 数据流向
+- DDL 确认与复合任务的执行边界
 
-非常适合直接放进课程报告或答辩 PPT。
+适合用于项目介绍和答辩材料。
