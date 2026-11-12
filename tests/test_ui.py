@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from app.ui import _build_chat_history_export, _format_assistant_message, _make_unique_column_names, _validate_sqlite_database
+from app.ui import _build_chat_history_export, _format_assistant_message, _llm_failure_guidance, _make_unique_column_names, _validate_sqlite_database
 from core.models import NL2SQLResponse, PipelineResult, QueryAnalysis, RoutedDatabase, ValidationResult
 
 
@@ -70,6 +70,15 @@ class UITestCase(unittest.TestCase):
             invalid_path.write_bytes(b"not a database")
             with self.assertRaisesRegex(ValueError, "不是有效的 SQLite"):
                 _validate_sqlite_database(invalid_path)
+
+    def test_llm_failure_guidance_distinguishes_common_failures(self) -> None:
+        timeout_hint = _llm_failure_guidance("request_error", "connect timeout")
+        auth_hint = _llm_failure_guidance("request_error", "401 unauthorized")
+        setup_hint = _llm_failure_guidance("not_configured", "missing key")
+
+        self.assertIn("NL2SQL_TIMEOUT_SECONDS", timeout_hint)
+        self.assertIn("API Key", auth_hint)
+        self.assertIn("NL2SQL_API_KEY", setup_hint)
 
 
 if __name__ == "__main__":

@@ -679,6 +679,12 @@ def _format_assistant_message(response: NL2SQLResponse) -> str:
     status_html = _build_execution_status_badge(response)
     lines = [status_html] if status_html else []
     lines.append(response.answer_text.strip() or "当前没有可展示的回答。")
+    if response.generation_diagnostics is not None:
+        guidance = _llm_failure_guidance(
+            response.generation_diagnostics.strategy,
+            response.generation_diagnostics.message,
+        )
+        lines.append(f"<small>建议：{html.escape(guidance)}</small>")
     routed_database = response.pipeline.routed_database
     if routed_database is not None:
         matched_tables = ", ".join(hit.table_name for hit in response.pipeline.retrievals[:3]) or "无"
@@ -694,6 +700,27 @@ def _format_assistant_message(response: NL2SQLResponse) -> str:
         lines.append(f'\n```sql\n{response.final_sql}\n```')
         lines.append('</div>')
     return "\n\n".join(lines)
+
+
+def _llm_failure_guidance(failure_type: str, message: str) -> str:
+    lowered_message = message.lower()
+    if failure_type == "not_configured":
+        return "配置 NL2SQL_API_KEY 和 NL2SQL_MODEL 后重试；未配置时可使用本地规则模式。"
+    if failure_type == "request_error":
+        if "timeout" in lowered_message or "timed out" in lowered_message:
+            return "请求超时，请检查网络或服务状态，也可调大 NL2SQL_TIMEOUT_SECONDS 后重试。"
+        if "401" in lowered_message or "unauthorized" in lowered_message or "authentication" in lowered_message:
+            return "认证失败，请检查 API Key 与服务地址配置。"
+        if "429" in lowered_message or "rate limit" in lowered_message:
+            return "服务请求频率受限，请稍后重试或检查账户配额。"
+        return "请检查网络、服务地址和模型配置后重试。"
+    if failure_type in {"empty_choices", "empty_content"}:
+        return "模型未返回可用内容，可尝试切换模型或稍后重试。"
+    if failure_type == "llm_invalid_output":
+        return "模型返回内容中未识别到 SQL，可调整问题描述或切换模型后重试。"
+    if failure_type == "failed":
+        return "当前规则与样例未能生成 SQL，可补充表名、字段或目标条件后重试。"
+    return "请检查模型配置后重试；也可使用本地规则与样例继续查询。"
 
 
 def _render_download_actions() -> None:
