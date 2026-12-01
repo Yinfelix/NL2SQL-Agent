@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import re
 
-from core.database_registry import DatabaseContext
-from core.models import ExampleCandidate, QueryAnalysis
+from nl2sql_agent.core.database_registry import DatabaseContext
+from nl2sql_agent.core.models import ExampleCandidate, QueryAnalysis
 
 
 TOKEN_PATTERN = re.compile(r"[\u4e00-\u9fff]+|[A-Za-z0-9_]+")

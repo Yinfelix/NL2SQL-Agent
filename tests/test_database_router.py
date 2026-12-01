@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import unittest
 
-from core.database_registry import DatabaseContext
-from core.database_router import DatabaseRouter
-from core.models import DatabaseProfile, ExampleCandidate, QueryAnalysis, TableProfile
+from nl2sql_agent.core.database_registry import DatabaseContext
+from nl2sql_agent.core.database_router import DatabaseRouter
+from nl2sql_agent.core.models import DatabaseProfile, ExampleCandidate, QueryAnalysis, TableProfile
 
 
 class DatabaseRouterTestCase(unittest.TestCase):

@@ -6,11 +6,13 @@ from json import JSONDecodeError
 from pathlib import Path
 import re
 
-from app.config import Settings
-from core.llm_client import OpenAICompatibleLLM
+from nl2sql_agent.app.config import Settings
+from nl2sql_agent.core.llm_client import OpenAICompatibleLLM
 
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
+from nl2sql_agent.paths import ROOT_DIR
+
+
 LOCAL_DATABASE_DIR = ROOT_DIR / "data" / "local_dbs"
 LOCAL_METADATA_DIR = ROOT_DIR / "data" / "processed" / "local_dbs" / "metadata"
 LOCAL_SEMANTIC_DIR = ROOT_DIR / "data" / "processed" / "local_dbs" / "semantic_layers"

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from core.models import OPERATION_MODE_QUERY, QueryExecution
+from nl2sql_agent.core.models import OPERATION_MODE_QUERY, QueryExecution
 
 
 WRITE_STATEMENT_LABELS = {

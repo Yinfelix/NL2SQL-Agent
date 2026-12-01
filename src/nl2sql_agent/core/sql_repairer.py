@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import re
 
-from core.models import ExampleCandidate, QueryAnalysis, RepairResult, RetrievalHit
-from core.sql_generator import SQLGenerator
+from nl2sql_agent.core.models import ExampleCandidate, QueryAnalysis, RepairResult, RetrievalHit
+from nl2sql_agent.core.sql_generator import SQLGenerator
 
 
 CODE_BLOCK_PATTERN = re.compile(r"^```(?:sql)?\s*|\s*```$", re.IGNORECASE)

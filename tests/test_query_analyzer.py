@@ -3,8 +3,8 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
-from core.query_analyzer import QueryAnalyzer
-from core.schema_loader import load_semantic_layer
+from nl2sql_agent.core.query_analyzer import QueryAnalyzer
+from nl2sql_agent.core.schema_loader import load_semantic_layer
 
 
 ROOT_DIR = Path(__file__).resolve().parents[1]

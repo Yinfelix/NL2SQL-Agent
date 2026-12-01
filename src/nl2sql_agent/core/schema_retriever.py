@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 
-from core.models import ColumnProfile, QueryAnalysis, RetrievalHit, TableProfile
+from nl2sql_agent.core.models import ColumnProfile, QueryAnalysis, RetrievalHit, TableProfile
 
 
 SUMMARY_TOKEN_PATTERN = re.compile(r"[\u4e00-\u9fff]{2,}|[A-Za-z0-9_]{2,}")

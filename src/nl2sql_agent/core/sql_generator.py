@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 
-from core.models import ColumnProfile, ExampleCandidate, QueryAnalysis, RetrievalHit, SQLDraft, SemanticInterpretation
+from nl2sql_agent.core.models import ColumnProfile, ExampleCandidate, QueryAnalysis, RetrievalHit, SQLDraft, SemanticInterpretation
 
 
 KEYWORD_PATTERN = re.compile(r"[\u4e00-\u9fff]+|[A-Za-z0-9_]+")

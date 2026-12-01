@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from core.models import QueryExecution
+from nl2sql_agent.core.models import QueryExecution
 
 
 class SQLiteExecutor:

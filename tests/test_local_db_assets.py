@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from core.local_db_assets import build_local_database_assets, get_local_asset_paths, refresh_database_assets, refresh_local_database_assets
+from nl2sql_agent.core.local_db_assets import build_local_database_assets, get_local_asset_paths, refresh_database_assets, refresh_local_database_assets
 
 
 class LocalDatabaseAssetsTestCase(unittest.TestCase):

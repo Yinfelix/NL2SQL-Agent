@@ -3,9 +3,9 @@ from __future__ import annotations
 from dataclasses import replace
 import unittest
 
-from app.config import get_settings
-from app.orchestrator import NL2SQLOrchestrator
-from core.sql_validator import SQLValidator
+from nl2sql_agent.app.config import get_settings
+from nl2sql_agent.app.orchestrator import NL2SQLOrchestrator
+from nl2sql_agent.core.sql_validator import SQLValidator
 
 
 class SQLPipelineTestCase(unittest.TestCase):

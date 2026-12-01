@@ -4,9 +4,9 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from app.config import Settings
-from core.models import DatabaseProfile, ExampleCandidate, TableProfile
-from core.schema_loader import load_demo_questions, load_schema_catalog, load_semantic_layer
+from nl2sql_agent.app.config import Settings
+from nl2sql_agent.core.models import DatabaseProfile, ExampleCandidate, TableProfile
+from nl2sql_agent.core.schema_loader import load_demo_questions, load_schema_catalog, load_semantic_layer
 
 
 @dataclass(frozen=True)

@@ -3,10 +3,10 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
-from core.models import ColumnProfile, TableProfile
-from core.query_analyzer import QueryAnalyzer
-from core.schema_loader import load_schema_catalog
-from core.schema_retriever import SchemaRetriever
+from nl2sql_agent.core.models import ColumnProfile, TableProfile
+from nl2sql_agent.core.query_analyzer import QueryAnalyzer
+from nl2sql_agent.core.schema_loader import load_schema_catalog
+from nl2sql_agent.core.schema_retriever import SchemaRetriever
 
 
 ROOT_DIR = Path(__file__).resolve().parents[1]

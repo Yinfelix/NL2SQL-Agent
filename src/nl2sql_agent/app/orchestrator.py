@@ -3,20 +3,20 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Iterator
 
-from app.config import Settings
-from core.database_registry import load_database_registry
-from core.database_router import DatabaseRouter
-from core.example_retriever import ExampleRetriever
-from core.llm_client import LLMProfile, OpenAICompatibleLLM
-from core.models import AgentTrace, ExampleCandidate, ExecutionConfirmation, NL2SQLResponse, OPERATION_MODE_AUTO, OPERATION_MODE_DDL, OPERATION_MODE_DML, OPERATION_MODE_QUERY, PipelineResult, QueryExecution, SemanticInterpretation, StageUpdate, SubTaskResult, ValidationResult
-from core.multi_agent import AnswerAgent, QueryAnalysisAgent, SQLGenerationAgent, SemanticThinkingAgent
-from core.prompt_builder import PromptBuilder
-from core.query_analyzer import QueryAnalyzer
-from core.result_explainer import ResultExplainer
-from core.schema_retriever import SchemaRetriever
-from core.sql_executor import SQLiteExecutor
-from core.sql_generator import SQLGenerator
-from core.sql_validator import SQLValidator
+from nl2sql_agent.app.config import Settings
+from nl2sql_agent.core.database_registry import load_database_registry
+from nl2sql_agent.core.database_router import DatabaseRouter
+from nl2sql_agent.core.example_retriever import ExampleRetriever
+from nl2sql_agent.core.llm_client import LLMProfile, OpenAICompatibleLLM
+from nl2sql_agent.core.models import AgentTrace, ExampleCandidate, ExecutionConfirmation, NL2SQLResponse, OPERATION_MODE_AUTO, OPERATION_MODE_DDL, OPERATION_MODE_DML, OPERATION_MODE_QUERY, PipelineResult, QueryExecution, SemanticInterpretation, StageUpdate, SubTaskResult, ValidationResult
+from nl2sql_agent.core.multi_agent import AnswerAgent, QueryAnalysisAgent, SQLGenerationAgent, SemanticThinkingAgent
+from nl2sql_agent.core.prompt_builder import PromptBuilder
+from nl2sql_agent.core.query_analyzer import QueryAnalyzer
+from nl2sql_agent.core.result_explainer import ResultExplainer
+from nl2sql_agent.core.schema_retriever import SchemaRetriever
+from nl2sql_agent.core.sql_executor import SQLiteExecutor
+from nl2sql_agent.core.sql_generator import SQLGenerator
+from nl2sql_agent.core.sql_validator import SQLValidator
 
 
 @dataclass

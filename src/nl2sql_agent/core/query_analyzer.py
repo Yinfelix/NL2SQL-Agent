@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 
-from core.models import QueryAnalysis
+from nl2sql_agent.core.models import QueryAnalysis
 
 
 TOKEN_PATTERN = re.compile(r"[\u4e00-\u9fff]+|[A-Za-z0-9_]+")

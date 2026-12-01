@@ -6,11 +6,11 @@ import re
 import sqlglot
 from sqlglot import exp
 
-from core.llm_client import LLMProfile, OpenAICompatibleLLM
-from core.models import AgentTrace, ExampleCandidate, GenerationDiagnostics, OPERATION_MODE_AUTO, OPERATION_MODE_DDL, OPERATION_MODE_DML, OPERATION_MODE_QUERY, QueryAnalysis, QueryExecution, RetrievalHit, RoutedDatabase, SQLDraft, SemanticInterpretation, TableProfile
-from core.prompt_builder import PromptBuilder
-from core.result_explainer import ResultExplainer
-from core.sql_generator import SQLGenerator
+from nl2sql_agent.core.llm_client import LLMProfile, OpenAICompatibleLLM
+from nl2sql_agent.core.models import AgentTrace, ExampleCandidate, GenerationDiagnostics, OPERATION_MODE_AUTO, OPERATION_MODE_DDL, OPERATION_MODE_DML, OPERATION_MODE_QUERY, QueryAnalysis, QueryExecution, RetrievalHit, RoutedDatabase, SQLDraft, SemanticInterpretation, TableProfile
+from nl2sql_agent.core.prompt_builder import PromptBuilder
+from nl2sql_agent.core.result_explainer import ResultExplainer
+from nl2sql_agent.core.sql_generator import SQLGenerator
 
 
 CODE_BLOCK_PATTERN = re.compile(r"^```(?:json|sql)?\s*|\s*```$", re.IGNORECASE)

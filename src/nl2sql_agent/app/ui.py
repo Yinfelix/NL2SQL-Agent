@@ -12,15 +12,20 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from app.config import get_settings
-from app.orchestrator import NL2SQLOrchestrator
-from core.local_db_assets import LOCAL_DATABASE_DIR, build_local_database_assets, delete_local_database_assets, ensure_local_database_assets, list_local_database_files, rebuild_all_local_database_assets, refresh_database_assets
-from core.models import NL2SQLResponse, OPERATION_MODE_AUTO, OPERATION_MODE_DDL, OPERATION_MODE_DML, PipelineResult, QueryAnalysis, QueryExecution, StageUpdate, SubTaskResult, ValidationResult
-from core.schema_loader import clear_schema_loader_caches, load_schema_catalog, load_schema_document
-from core.sql_executor import SQLiteExecutor
+from nl2sql_agent.app.config import get_settings
+from nl2sql_agent.app.orchestrator import NL2SQLOrchestrator
+from nl2sql_agent.core.local_db_assets import LOCAL_DATABASE_DIR, build_local_database_assets, delete_local_database_assets, ensure_local_database_assets, list_local_database_files, rebuild_all_local_database_assets, refresh_database_assets
+from nl2sql_agent.core.models import NL2SQLResponse, OPERATION_MODE_AUTO, OPERATION_MODE_DDL, OPERATION_MODE_DML, PipelineResult, QueryAnalysis, QueryExecution, StageUpdate, SubTaskResult, ValidationResult
+from nl2sql_agent.core.schema_loader import clear_schema_loader_caches, load_schema_catalog, load_schema_document
+from nl2sql_agent.core.sql_executor import SQLiteExecutor
 
 
 DEFAULT_DATABASE_OPTION = "-- 使用默认 Chinook 数据库 --"
+CHAT_MODES = {
+    "智能识别": OPERATION_MODE_AUTO,
+    "数据操作": OPERATION_MODE_DML,
+    "结构修改": OPERATION_MODE_DDL,
+}
 
 
 def render_app() -> None:
@@ -29,37 +34,53 @@ def render_app() -> None:
     settings = _resolve_active_settings(get_settings())
     _sync_database_context(settings)
     _inject_custom_styles()
-    operation_mode = OPERATION_MODE_AUTO
-
-    # --- header ---
-    hl, hr = st.columns([6, 0.8])
-    with hl:
-        st.markdown('<div class="gemini-title">NL2SQL Agent</div>', unsafe_allow_html=True)
-        st.markdown('<div class="gemini-subtitle">输入自然语言，自动识别意图，智能生成并执行 SQL。</div>', unsafe_allow_html=True)
-        st.markdown(_render_context_badges(Path(settings.database_path).stem), unsafe_allow_html=True)
-    with hr:
-        toggle_label = "✕ 关闭工具" if st.session_state["sidebar_open"] else "☰ 工具"
-        if st.button(toggle_label, use_container_width=True, key="sidebar_toggle"):
-            st.session_state["sidebar_open"] = not st.session_state["sidebar_open"]
-            st.rerun()
-
     orchestrator = NL2SQLOrchestrator(settings)
 
-    # --- body ---
-    if st.session_state["sidebar_open"]:
-        chat_col, side_col = st.columns([3, 1], gap="medium")
-        with chat_col:
-            _render_chat_area(orchestrator, settings, operation_mode)
-        with side_col:
-            _render_tools_sidebar(orchestrator, settings, operation_mode)
-    else:
-        _pad_l, chat_center, _pad_r = st.columns([1, 3.5, 1])
-        with _pad_l:
-            pass
-        with chat_center:
-            _render_chat_area(orchestrator, settings, operation_mode)
-        with _pad_r:
-            pass
+    with st.container(key="workspace"):
+        nav_col, page_col = st.columns([1, 9], gap="medium")
+        with nav_col:
+            _render_navigation()
+        with page_col:
+            page = st.session_state["active_page"]
+            if page == "对话记录":
+                with st.container(key="chat_page"):
+                    st.caption(f"NL2SQL Agent · {Path(settings.database_path).stem}")
+                    _render_chat_area(orchestrator, settings, st.session_state["operation_mode"])
+            elif page == "数据库资源管理":
+                _render_database_page(orchestrator, settings, st.session_state["operation_mode"])
+            else:
+                _render_help_page(settings)
+
+
+def _render_navigation() -> None:
+    expanded = st.session_state["sidebar_open"]
+    with st.container(key="navigation_expanded" if expanded else "navigation_collapsed"):
+        if st.button(
+            "收起侧栏" if expanded else "展开侧栏",
+            icon=":material/menu_open:" if expanded else ":material/menu:",
+            help="收起侧栏" if expanded else "展开侧栏",
+            key="sidebar_toggle",
+            use_container_width=True,
+        ):
+            st.session_state["sidebar_open"] = not expanded
+            st.rerun()
+        if expanded:
+            st.markdown("### NL2SQL")
+        for title, icon in (
+            ("对话记录", ":material/chat_bubble_outline:"),
+            ("数据库资源管理", ":material/database:"),
+            ("帮助", ":material/help_outline:"),
+        ):
+            if st.button(
+                title,
+                icon=icon,
+                help=title,
+                key=f"nav_{title}",
+                type="primary" if st.session_state["active_page"] == title else "secondary",
+                use_container_width=True,
+            ):
+                st.session_state["active_page"] = title
+                st.rerun()
 
 
 def _render_chat_area(orchestrator: NL2SQLOrchestrator, settings, operation_mode: str) -> None:
@@ -69,25 +90,41 @@ def _render_chat_area(orchestrator: NL2SQLOrchestrator, settings, operation_mode
 
     _render_chat_history()
     _render_compound_retry(orchestrator)
-    _render_download_actions()
+    if len(st.session_state["chat_history"]) > 1:
+        _render_download_actions()
 
-    ocr = _check_ocr_status()
-    if not ocr["ok"]:
-        st.caption(f"🔴 {ocr['label']} — 点击右侧工具面板「OCR 配置引导」安装")
+    with st.container(border=True, key="chat_composer"):
+        input_slot = st.container()
+        spacer, mode_col, image_col = st.columns([4, 2, 1], vertical_alignment="center")
+        with mode_col:
+            mode_labels = list(CHAT_MODES)
+            mode_label = st.selectbox(
+                "操作模式",
+                mode_labels,
+                index=list(CHAT_MODES.values()).index(st.session_state["operation_mode"]),
+                key="chat_mode_selector",
+                label_visibility="collapsed",
+                help="智能识别全部操作；数据操作用于查询和增删改；结构修改用于建表和改表。",
+            )
+            operation_mode = CHAT_MODES[mode_label]
+            st.session_state["operation_mode"] = operation_mode
+        with image_col:
+            with st.popover("图片", icon=":material/attach_file:", help="上传图片", use_container_width=True):
+                uploaded_image = st.file_uploader(
+                    "上传截图",
+                    type=["png", "jpg", "jpeg", "webp"],
+                    key=f"image_uploader_{st.session_state['image_upload_counter']}",
+                    help="识别图片中的文字和表格后执行。OCR 安装步骤见帮助页。",
+                )
+                st.caption("支持 PNG、JPG、JPEG、WebP。上传后自动识别并发送。")
+        with input_slot:
+            user_question = st.chat_input(_build_chat_input_placeholder(operation_mode), key="question_input")
 
-    uploader_key = f"image_uploader_{st.session_state.get('image_upload_counter', 0)}"
-    uploaded_image = st.file_uploader(
-        "📎 上传截图，自动识别文字和表格",
-        type=["png", "jpg", "jpeg", "webp"],
-        key=uploader_key,
-        help="支持 PNG / JPG / WebP 格式的截图，自动提取文字后查询",
-    )
     if uploaded_image is not None:
         _handle_image_input(uploaded_image, orchestrator, operation_mode)
         st.session_state["image_upload_counter"] = st.session_state.get("image_upload_counter", 0) + 1
         st.rerun()
 
-    user_question = st.chat_input(_build_chat_input_placeholder(operation_mode))
     if user_question:
         _handle_user_question(orchestrator, user_question, operation_mode)
         st.rerun()
@@ -484,6 +521,9 @@ def _render_chat_history() -> None:
     n = len(msgs)
     if n == 0:
         return
+    if n == 1 and msgs[0]["role"] == "assistant" and msgs[0].get("response") is None:
+        st.markdown(msgs[0]["content"], unsafe_allow_html=True)
+        return
 
     def _render_msg(message, display_idx: int) -> None:
         role = message["role"]
@@ -554,105 +594,105 @@ def _check_ocr_status() -> dict:
         return {"ok": False, "label": "OCR 未配置 — pytesseract 未安装"}
 
 
-@st.dialog("OCR 配置引导", width="large")
-def _show_ocr_setup_dialog() -> None:
+def _render_ocr_help() -> None:
+    st.markdown("## OCR 配置引导")
     status = _check_ocr_status()
     if status["ok"]:
-        st.success(f"✅ {status['label']}")
-        st.write("OCR 已就绪，上传截图即可自动识别文字和表格。")
-        return
-
-    st.error(f"❌ {status['label']}")
-    st.markdown("### 安装步骤")
+        st.success(status["label"])
+    else:
+        st.warning(status["label"])
     st.markdown("""
-**第 1 步 — 安装 Tesseract OCR 引擎**
+图片通过本地 Tesseract 引擎提取文字和表格，再交给 SQL 流水线处理。在对话输入框右下方点击 **图片** 即可上传截图。
 
-👉 [下载 Windows 安装包](https://github.com/UB-Mannheim/tesseract/wiki)
+### 1. 安装 Tesseract OCR
 
-下载 `tesseract-ocr-w64-setup-5.4.0.20240606.exe`，安装时务必勾选：
+[下载 Windows 安装包](https://github.com/UB-Mannheim/tesseract/wiki)，安装时选择以下语言包：
 
-- **Chinese Simplified**（中文简体语言包）
-- **English**（默认已勾选）
+- **Chinese Simplified**：识别简体中文。
+- **English**：识别英文和字段名称。
 
-**第 2 步 — 验证安装**
+### 2. 验证安装
 
-打开新的终端窗口，输入：
+打开新的终端窗口执行：
 
-```
+```powershell
 tesseract --version
 ```
 
-如果显示版本号（如 `tesseract 5.4.0`），说明安装成功。
+终端显示版本号后，重启应用并重新检测 OCR 状态。
 
-**第 3 步 — 重启应用**
+### 3. 上传图片
 
-关闭并重新启动 Streamlit 应用，OCR 状态应变为绿色就绪。
+返回 **对话记录**，选择操作模式，再从输入框内的 **图片** 入口上传 PNG、JPG、JPEG 或 WebP 文件。上传后系统自动识别并发送；表结构截图可用于生成建表语句，执行前会展示确认步骤。
 """)
-    st.info("安装完成后点击下方按钮刷新状态")
-    if st.button("🔄 重新检测", use_container_width=True):
+    if st.button("重新检测 OCR", icon=":material/refresh:", key="refresh_ocr"):
         st.rerun()
 
 
-def _render_tools_sidebar(orchestrator: NL2SQLOrchestrator, settings, operation_mode: str) -> None:
+def _render_help_page(settings) -> None:
+    with st.container(key="help_page"):
+        st.title("帮助")
+        st.markdown("""
+## 开始使用
+
+在 **数据库资源管理** 中选择数据库，随后回到 **对话记录** 输入自然语言。系统依次完成意图分析、SQL 生成、校验和执行，并展示结果。左侧导航可展开查看页面名称，也可收起为图标。
+
+## 选择操作模式
+
+输入框右下方提供三种模式：
+
+| 模式 | 用途 |
+| --- | --- |
+| 智能识别 | 自动判断查询、数据写入和结构修改，支持复合任务 |
+| 数据操作 | 查询、插入、更新和删除记录 |
+| 结构修改 | 创建、修改和删除表结构 |
+
+结构修改会展示确认步骤。复合任务先展示执行计划，确认后按顺序执行。
+
+## 数据库资源管理
+
+- **数据库**：选择、上传、新建、删除本地数据库，刷新数据库列表和元数据。
+- **库表结构**：查看表、字段与业务描述。
+- **表数据**：选择表并预览记录。
+- **执行详情**：查看最近一次任务的 SQL、处理过程和诊断信息。
+
+切换数据库后，系统会更新上下文并重置当前对话。对话中的处理过程可展开查看，查询结果和对话记录可直接下载。
+
+## 提问示例
+""")
+        for example in _build_mode_examples(OPERATION_MODE_AUTO):
+            st.markdown(f"- {example}")
+        st.markdown("## 模型配置")
+        st.caption("LLM 已启用" if settings.llm_api_key and settings.llm_model else "当前使用本地规则与示例检索")
+        st.markdown("""
+设置 `NL2SQL_API_KEY` 和 `NL2SQL_MODEL` 可启用模型，也支持 `OPENAI_API_KEY` 或 `DASHSCOPE_API_KEY`。使用兼容接口时，可通过 `NL2SQL_BASE_URL` 指定地址。修改环境变量后重启应用。
+""")
+        _render_ocr_help()
+
+
+def _render_database_page(orchestrator: NL2SQLOrchestrator, settings, operation_mode: str) -> None:
     response: NL2SQLResponse | None = st.session_state.get("latest_response")
     schema_document = load_schema_document(settings.schema_metadata_path)
     schema_catalog = load_schema_catalog(settings.schema_metadata_path, settings.semantic_layer_path)
     database_name = Path(settings.database_path).stem
     database_description = str(schema_document.get("description") or "")
 
-    ocr = _check_ocr_status()
-
-    with st.container(border=True):
-        st.markdown('<div class="sidebar-header">工具面板</div>', unsafe_allow_html=True)
-        llm_status = "LLM 已启用" if settings.llm_api_key and settings.llm_model else "LLM 未配置，走本地回退"
-        st.caption(llm_status)
-
-        ocr_color = "#4ade80" if ocr["ok"] else "#f87171"
-        st.markdown(
-            f'<div style="font-size:0.78rem;color:{ocr_color};display:flex;align-items:center;gap:4px;">'
-            f'{"🟢" if ocr["ok"] else "🔴"} {ocr["label"]}'
-            f'</div>',
-            unsafe_allow_html=True,
-        )
-        if not ocr["ok"]:
-            if st.button("🔧 OCR 配置引导", use_container_width=True, key="side_ocr_setup"):
-                _show_ocr_setup_dialog()
-
-        st.markdown('<div class="sidebar-section-label">数据浏览</div>', unsafe_allow_html=True)
-        if st.button("📊 库表结构摘要", use_container_width=True, key="side_schema"):
-            st.session_state["show_schema_summary"] = not st.session_state.get("show_schema_summary", False)
-        if st.session_state.get("show_schema_summary"):
-            with st.expander("📊 库表结构摘要", expanded=True):
-                st.caption(f"当前数据库：{database_name}")
-                if database_description:
-                    st.write("数据库简介：", database_description)
-                _render_schema_summary(schema_catalog)
-
-        if st.button("🔍 浏览表数据", use_container_width=True, key="side_browse"):
-            st.session_state["show_table_browser"] = not st.session_state.get("show_table_browser", False)
-        if st.session_state.get("show_table_browser"):
-            with st.expander("🔍 浏览表数据", expanded=True):
-                _render_table_browser(settings, schema_catalog)
-
-        st.markdown('<div class="sidebar-section-label">管理</div>', unsafe_allow_html=True)
-        if st.button("💾 数据资源管理", use_container_width=True, key="side_resources"):
-            st.session_state["show_resources"] = not st.session_state.get("show_resources", False)
-        if st.session_state.get("show_resources"):
-            with st.expander("💾 数据资源管理", expanded=True):
-                _render_database_resource_panel(settings)
-
-        if response is not None:
-            st.markdown('<div class="sidebar-section-label">诊断</div>', unsafe_allow_html=True)
-            if st.button("📋 执行详情", use_container_width=True, key="side_exec"):
-                st.session_state["show_exec_detail"] = not st.session_state.get("show_exec_detail", False)
-            if st.session_state.get("show_exec_detail"):
-                with st.expander("📋 执行详情", expanded=True):
-                    _render_execution_detail(response, orchestrator, settings, operation_mode)
-
+    st.title("数据库资源管理")
+    st.caption(f"当前数据库：{database_name}")
+    resources, schema, tables, execution = st.tabs(["数据库", "库表结构", "表数据", "执行详情"])
+    with resources:
+        _render_database_resource_panel(settings)
+    with schema:
+        if database_description:
+            st.markdown(database_description)
+        _render_schema_summary(schema_catalog)
+    with tables:
+        _render_table_browser(settings, schema_catalog)
+    with execution:
         if response is None:
-            st.markdown('<div class="sidebar-section-label">帮助</div>', unsafe_allow_html=True)
-            for example in _build_mode_examples(operation_mode):
-                st.caption(f"• {example}")
+            st.info("完成一次对话任务后，可在此查看执行详情。")
+        else:
+            _render_execution_detail(response, orchestrator, settings, operation_mode)
 
 
 def _init_session_state() -> None:
@@ -671,6 +711,8 @@ def _init_session_state() -> None:
     st.session_state.setdefault("pending_ddl_response", None)
     st.session_state.setdefault("compound_retry", None)
     st.session_state.setdefault("sidebar_open", False)
+    st.session_state.setdefault("active_page", "对话记录")
+    st.session_state.setdefault("operation_mode", OPERATION_MODE_AUTO)
     st.session_state.setdefault("last_image_token", None)
     st.session_state.setdefault("image_upload_counter", 0)
 
@@ -826,10 +868,10 @@ def _inject_custom_styles() -> None:
             --border-hover: rgba(128, 128, 128, 0.22);
             --text-secondary: rgba(128, 128, 128, 0.7);
             --accent-1: #4285f4;
-            --accent-2: #8b5cf6;
-            --accent-3: #e94560;
-            --accent-gradient: linear-gradient(135deg, #4285f4, #8b5cf6, #e94560);
-            --accent-glow: 0 0 20px rgba(66, 133, 244, 0.15), 0 0 40px rgba(139, 92, 246, 0.08);
+            --accent-2: #4d6bfe;
+            --accent-3: #4d6bfe;
+            --accent-gradient: linear-gradient(135deg, #4285f4, #4d6bfe);
+            --accent-glow: 0 0 0 2px rgba(77, 107, 254, 0.08);
             --success: #22c55e;
             --warning: #eab308;
             --error: #ef4444;
@@ -1229,6 +1271,164 @@ def _inject_custom_styles() -> None:
         html { font-size: 17px; }
         .stMarkdown p { font-size: 1rem; line-height: 1.6; }
         .stChatMessage p { font-size: 1rem; }
+
+        .block-container {
+            padding: 1.5rem 1.5rem 2rem;
+            max-width: 100%;
+        }
+        [data-testid="stHeader"] { display: none; }
+        .st-key-workspace [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .st-key-navigation_collapsed),
+        .st-key-workspace [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .st-key-navigation_expanded) {
+            flex-wrap: nowrap;
+            align-items: stretch;
+            gap: 1rem;
+        }
+        .st-key-workspace [data-testid="stColumn"]:has(.st-key-navigation_collapsed) {
+            flex: 0 0 64px;
+            min-width: 64px;
+        }
+        .st-key-workspace [data-testid="stColumn"]:has(.st-key-navigation_expanded) {
+            flex: 0 0 220px;
+            min-width: 220px;
+        }
+        .st-key-workspace [data-testid="stColumn"]:has(.st-key-chat_page),
+        .st-key-workspace [data-testid="stColumn"]:has(.st-key-help_page) {
+            min-width: 0;
+        }
+        .st-key-navigation_collapsed, .st-key-navigation_expanded {
+            position: sticky;
+            top: 1rem;
+            min-height: calc(100dvh - 5rem);
+            padding: 0.5rem;
+            border-radius: 16px;
+            background: var(--bg-surface);
+        }
+        .st-key-navigation_collapsed .stButton button p {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            overflow: hidden;
+            clip-path: inset(50%);
+            white-space: nowrap;
+        }
+        .st-key-navigation_collapsed .stButton button,
+        .st-key-navigation_expanded .stButton button {
+            min-height: 46px;
+            box-shadow: none !important;
+            transform: none !important;
+        }
+        .st-key-navigation_expanded .stButton button {
+            justify-content: flex-start;
+        }
+        .st-key-navigation_collapsed .stButton button[kind="primary"],
+        .st-key-navigation_expanded .stButton button[kind="primary"] {
+            background: rgba(77, 107, 254, 0.12);
+            color: #4d6bfe;
+            border-color: transparent !important;
+        }
+        .st-key-chat_page {
+            max-width: 860px;
+            margin: 0 auto;
+        }
+        .st-key-help_page {
+            max-width: 960px;
+            margin: 0 auto;
+        }
+        .gemini-welcome {
+            padding: clamp(1.5rem, 8vh, 5rem) 1rem 1.5rem;
+            animation: none;
+        }
+        .gemini-welcome h1 {
+            font-size: clamp(1.7rem, 3vw, 2.2rem);
+            font-weight: 650;
+            padding-bottom: 0.6rem;
+        }
+        .gemini-welcome-icon {
+            color: #4d6bfe;
+            font-size: 1rem;
+            font-weight: 700;
+            letter-spacing: 0.08em;
+        }
+        .gemini-welcome-text {
+            color: var(--text-color);
+            opacity: 0.65;
+            font-size: 0.95rem;
+        }
+        .st-key-chat_composer {
+            border-radius: 24px;
+            background: var(--bg-surface);
+            padding: 0.65rem 0.85rem;
+            gap: 0.25rem;
+        }
+        .st-key-chat_composer [data-testid="stChatInput"],
+        .st-key-chat_composer [data-testid="stChatInput"]:focus-within {
+            border: none !important;
+            box-shadow: none !important;
+            background: transparent;
+        }
+        .st-key-chat_composer [data-testid="stChatInput"] textarea {
+            min-height: 70px;
+            background: transparent;
+        }
+        .st-key-chat_composer [data-testid="stChatInput"] > div {
+            background: transparent !important;
+        }
+        .st-key-chat_composer [data-testid="stSelectbox"] [data-baseweb="select"] > div,
+        .st-key-chat_composer [data-testid="stPopover"] button {
+            border-radius: 20px;
+            font-size: 0.85rem;
+            background: transparent;
+        }
+        .st-key-chat_composer [data-testid="stHorizontalBlock"] {
+            flex-wrap: nowrap;
+        }
+        .st-key-chat_composer [data-testid="stColumn"]:nth-child(2) {
+            min-width: 130px;
+        }
+        .st-key-chat_composer [data-testid="stColumn"]:nth-child(3) {
+            min-width: 128px;
+        }
+        .st-key-chat_composer [data-testid="stPopover"] button p {
+            white-space: nowrap;
+            font-size: 0.85rem;
+        }
+        .gemini-msg-assistant {
+            background: transparent;
+            border-color: transparent;
+        }
+        @media (max-width: 768px) {
+            .block-container { padding: 1rem 0.5rem; }
+            .st-key-workspace [data-testid="stColumn"]:has(.st-key-navigation_expanded) {
+                flex: 0 0 64px;
+                min-width: 64px;
+            }
+            .st-key-navigation_expanded {
+                position: fixed;
+                left: 0.5rem;
+                top: 1rem;
+                width: 220px;
+                z-index: 100;
+                background: var(--background-color);
+                border: 1px solid var(--border-subtle);
+                box-shadow: 0 12px 32px rgba(0, 0, 0, 0.12);
+            }
+            .gemini-welcome { padding: 2rem 0 1.5rem; }
+            .st-key-chat_composer [data-testid="stColumn"]:first-child {
+                display: none;
+            }
+            .st-key-chat_composer [data-testid="stHorizontalBlock"] {
+                gap: 0.5rem;
+            }
+            .st-key-chat_composer [data-testid="stColumn"]:nth-child(3) {
+                flex: 0 0 110px;
+                min-width: 110px;
+            }
+            .st-key-chat_composer [data-testid="stColumn"]:nth-child(2) {
+                min-width: 110px;
+            }
+            .st-key-chat_composer { padding: 0.5rem; }
+        }
         </style>
         """,
         unsafe_allow_html=True,
@@ -1685,6 +1885,10 @@ def _render_context_badges(database_name: str) -> str:
 
 
 def _build_chat_input_placeholder(operation_mode: str) -> str:
+    if operation_mode == OPERATION_MODE_DML:
+        return "输入数据操作，例如：查询消费最高的 5 位客户"
+    if operation_mode == OPERATION_MODE_DDL:
+        return "输入结构修改，例如：创建课程表(id, name, credit)"
     return "例如：查询未归还记录；或创建课程表(id, name, credit)；或插入测试数据"
 
 
@@ -1697,10 +1901,11 @@ def _build_mode_examples(operation_mode: str) -> list[str]:
 
 
 def _build_welcome_message(database_name: str) -> str:
-    body = f"当前连接到 <strong>{database_name}</strong>，智能识别查询、插入、更新、删除、建表、改表等操作。"
+    body = f"已连接 {html.escape(database_name)}，用自然语言查询数据或管理库表。"
     return (
         '<div class="gemini-welcome">'
-        '<div class="gemini-welcome-icon">🧭</div>'
+        '<div class="gemini-welcome-icon">NL2SQL AGENT</div>'
+        '<h1>今天想了解哪些数据？</h1>'
         f'<div class="gemini-welcome-text">{body}</div>'
         '</div>'
     )

@@ -1,7 +1,7 @@
 import sqlite3
 from pathlib import Path
 
-OUTDIR = Path("data/local_dbs")
+OUTDIR = Path(__file__).resolve().parent.parent / "data" / "local_dbs"
 OUTDIR.mkdir(parents=True, exist_ok=True)
 
 def create_sales(path: Path):

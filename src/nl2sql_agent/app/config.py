@@ -5,8 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = ROOT_DIR / "data"
+from nl2sql_agent.paths import DATA_DIR, ROOT_DIR
 
 
 @dataclass(frozen=True)

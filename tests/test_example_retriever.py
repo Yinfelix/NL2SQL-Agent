@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import unittest
 
-from core.database_registry import DatabaseContext
-from core.example_retriever import ExampleRetriever
-from core.models import DatabaseProfile, ExampleCandidate, QueryAnalysis, TableProfile
+from nl2sql_agent.core.database_registry import DatabaseContext
+from nl2sql_agent.core.example_retriever import ExampleRetriever
+from nl2sql_agent.core.models import DatabaseProfile, ExampleCandidate, QueryAnalysis, TableProfile
 
 
 class ExampleRetrieverTestCase(unittest.TestCase):

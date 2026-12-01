@@ -3,15 +3,11 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from pathlib import Path
-import sys
+from nl2sql_agent.paths import ROOT_DIR
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
-if str(ROOT_DIR) not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR))
-
-from core.query_analyzer import QueryAnalyzer
-from core.schema_loader import load_schema_catalog, load_semantic_layer
-from core.schema_retriever import SchemaRetriever
+from nl2sql_agent.core.query_analyzer import QueryAnalyzer
+from nl2sql_agent.core.schema_loader import load_schema_catalog, load_semantic_layer
+from nl2sql_agent.core.schema_retriever import SchemaRetriever
 
 
 BENCHMARK_PATH = ROOT_DIR / "data" / "evals" / "retrieval_summary_benchmark.json"

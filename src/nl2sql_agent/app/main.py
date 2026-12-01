@@ -1,4 +1,4 @@
-from app.ui import render_app
+from nl2sql_agent.app.ui import render_app
 
 
 if __name__ == "__main__":

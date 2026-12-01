@@ -10,7 +10,7 @@
 - 多数据库切换：Chinook 默认库 + 本地上传 + 新建空白库
 - 库表结构摘要 & 浏览表数据
 - 执行结果反馈：成功/失败带彩色状态徽章，失败时 LLM 生成中文解释
-- Gemini 风格暗色/浅色自适应 UI
+- DeepSeek 风格的可收起左侧导航，提供对话记录、数据库资源管理和帮助三个页面
 
 ## 快速开始
 
@@ -26,8 +26,10 @@ python -m venv .venv
 ### 2. 安装依赖
 
 ```powershell
-pip install -r requirements.txt
+python -m pip install -e ".[dev]"
 ```
+
+采用可编辑安装，源码修改直接生效。请保留完整项目目录，应用通过源码位置定位根目录下的 `data` 数据。仅运行应用时可使用 `python -m pip install -e .`。
 
 ### 3. 安装 Tesseract OCR（图片识别需要）
 
@@ -36,10 +38,18 @@ pip install -r requirements.txt
 ### 4. 启动
 
 ```powershell
-python -m streamlit run app/main.py
+python -m streamlit run src\nl2sql_agent\app\main.py
 ```
 
 默认访问：http://localhost:8501
+
+### 5. 使用界面
+
+主页默认显示对话界面，左侧为收起的图标导航。点击顶部菜单按钮可展开页面名称。
+
+- **对话记录**：查看对话、输入问题和下载结果。输入框内右下方可选择智能识别、数据操作或结构修改模式，并通过图片入口上传截图。图片上传后自动识别并发送。
+- **数据库资源管理**：选择、上传、新建和删除数据库，刷新数据库列表，浏览库表结构、表数据及最近一次任务的执行详情。
+- **帮助**：以 Markdown 展示使用说明、模式说明、提问示例、模型配置和 OCR 安装引导。
 
 ## 常用命令
 
@@ -48,14 +58,14 @@ python -m streamlit run app/main.py
 python -m pytest
 
 # 运行流水线测试
-python -m pytest tests/test_sql_pipeline.py tests/test_operation_modes.py
+python -m pytest tests\test_sql_pipeline.py tests\test_operation_modes.py
 
 # 生成 Chinook metadata
-python scripts/generate_metadata.py
+python scripts\generate_metadata.py
 
 # 创建演示数据库
-python scripts/create_sample_dbs.py
-python scripts/create_library_demo_db.py
+python scripts\create_sample_dbs.py
+python scripts\create_library_demo_db.py
 ```
 
 ## 环境变量
@@ -99,9 +109,32 @@ LLM 判断请求是否需要多步骤，自动分解为子任务并顺序执行�
 
 ### 目录
 
-- `app/` — Streamlit UI、配置和编排
-- `core/` — 分析、生成、校验、执行、检索、OCR
-- `data/` — 原始数据库、metadata/semantic layer/examples
-- `scripts/` — 数据准备和资产构建
-- `tests/` — 单元测试
-- `docs/` — 架构图
+项目采用 Python `src` 布局，通过可编辑安装统一解析应用、脚本和测试的导入。请在项目根目录执行上述命令。
+
+```text
+NL2SQL-Agent/
+├── pyproject.toml          # 包构建、开发依赖和测试配置
+├── requirements.txt        # 运行依赖，供包配置读取
+├── README.md
+├── CLAUDE.md               # 仓库开发指引
+├── src/
+│   └── nl2sql_agent/
+│       ├── app/            # Streamlit UI、配置和编排
+│       ├── core/           # 分析、生成、校验、执行和检索
+│       └── paths.py        # 项目根目录和数据目录定位
+├── data/
+│   ├── raw/                # 原始数据库和建表 SQL
+│   ├── processed/          # 元数据、语义层和查询示例
+│   ├── local_dbs/          # 本地演示及用户数据库
+│   └── evals/              # 检索评估数据
+├── scripts/                # 数据准备、资产构建和评估脚本
+├── tests/                  # 自动化测试
+└── docs/
+    ├── system_architecture.md
+    ├── system_architecture_ppt.md
+    ├── planning/           # 项目设计方案
+    ├── research/           # 前期调研
+    └── history/            # 历史进展记录
+```
+
+设计方案见 [plan.md](docs/planning/plan.md)，调研记录见 [search_result.md](docs/research/search_result.md)，历史进展见 [PROGRESS.md](docs/history/PROGRESS.md)。历史文档中的旧目录用于记录当时的实现，当前目录和启动命令以本页为准。

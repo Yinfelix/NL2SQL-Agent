@@ -4,7 +4,7 @@ import json
 from functools import lru_cache
 from pathlib import Path
 
-from core.models import ColumnProfile, ExampleCandidate, ForeignKey, TableProfile
+from nl2sql_agent.core.models import ColumnProfile, ExampleCandidate, ForeignKey, TableProfile
 
 
 def _read_json(path: Path) -> dict:

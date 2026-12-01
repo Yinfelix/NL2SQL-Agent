@@ -8,12 +8,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from app.config import get_settings
-from app.orchestrator import NL2SQLOrchestrator
-from core.local_db_assets import build_local_database_assets, delete_local_database_assets
-from core.llm_client import LLMCallResult, LLMResponse
-from core.models import AgentTrace, GenerationDiagnostics, OPERATION_MODE_AUTO, OPERATION_MODE_DDL, OPERATION_MODE_DML, QueryExecution, SQLDraft, SubTaskResult
-from core.sql_validator import SQLValidator
+from nl2sql_agent.app.config import get_settings
+from nl2sql_agent.app.orchestrator import NL2SQLOrchestrator
+from nl2sql_agent.core.local_db_assets import build_local_database_assets, delete_local_database_assets
+from nl2sql_agent.core.llm_client import LLMCallResult, LLMResponse
+from nl2sql_agent.core.models import AgentTrace, GenerationDiagnostics, OPERATION_MODE_AUTO, OPERATION_MODE_DDL, OPERATION_MODE_DML, QueryExecution, SQLDraft, SubTaskResult
+from nl2sql_agent.core.sql_validator import SQLValidator
 
 
 class _StubGenerationAgent:

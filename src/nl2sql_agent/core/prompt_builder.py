@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from core.models import ExampleCandidate, OPERATION_MODE_AUTO, OPERATION_MODE_DDL, OPERATION_MODE_DML, OPERATION_MODE_QUERY, QueryAnalysis, QueryExecution, RetrievalHit, RoutedDatabase, SemanticInterpretation, TableProfile
+from nl2sql_agent.core.models import ExampleCandidate, OPERATION_MODE_AUTO, OPERATION_MODE_DDL, OPERATION_MODE_DML, OPERATION_MODE_QUERY, QueryAnalysis, QueryExecution, RetrievalHit, RoutedDatabase, SemanticInterpretation, TableProfile
 
 
 class PromptBuilder:
