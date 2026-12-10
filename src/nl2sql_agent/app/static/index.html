@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>NL2SQL Agent</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/styles.css">
+  <script type="module" src="/static/main.js"></script>
+</head>
+<body>
+  <div class="workspace">
+    <aside class="sidebar">
+      <button type="button" id="sidebar-toggle" title="展开侧栏" aria-label="展开侧栏" aria-expanded="false">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+      </button>
+      <strong class="brand">NL2SQL</strong>
+      <nav aria-label="主导航">
+        <button type="button" data-page="chat" title="对话记录" aria-label="对话记录" aria-current="page">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h16v12H8l-4 4z"/></svg><span>对话记录</span>
+        </button>
+        <button type="button" data-page="database" title="数据库资源管理" aria-label="数据库资源管理">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14a8 3 0 0 0 16 0V5M4 12a8 3 0 0 0 16 0"/></svg><span>数据库资源管理</span>
+        </button>
+        <button type="button" data-page="help" title="帮助" aria-label="帮助">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 5 2c-2 1-2 2-2 3m0 2v1"/></svg><span>帮助</span>
+        </button>
+      </nav>
+    </aside>
+    <main id="viewport">
+      <div id="error" role="alert" hidden></div>
+      <section id="chat-page" class="page chat-page" aria-label="对话记录">
+        <p class="muted" id="chat-context">NL2SQL Agent · Chinook</p>
+        <header class="welcome">
+          <strong>NL2SQL AGENT</strong>
+          <h1>今天想了解哪些数据？</h1>
+          <p class="muted" id="welcome-context">已连接 Chinook，用自然语言查询数据或管理库表。</p>
+        </header>
+        <div id="messages"></div>
+        <div id="pending" hidden></div>
+        <div id="retry" hidden></div>
+        <div id="progress" class="progress" role="status" hidden></div>
+        <div class="actions" id="downloads" hidden>
+          <button type="button" id="export-history">导出对话记录</button>
+          <button type="button" id="export-sql" hidden>下载 SQL</button>
+          <button type="button" id="export-csv" hidden>导出结果 CSV</button>
+        </div>
+        <form id="composer" class="composer">
+          <div class="prompt-row">
+            <textarea id="question" aria-label="输入问题" rows="2" maxlength="20000" required></textarea>
+            <button type="submit" class="send" title="发送" aria-label="发送">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m4 4 17 8-17 8 3-8zm3 8h14"/></svg>
+            </button>
+          </div>
+          <div class="composer-tools">
+            <select id="mode" aria-label="操作模式">
+              <option value="auto">智能识别</option><option value="dml">数据操作</option><option value="ddl">结构修改</option>
+            </select>
+            <button type="button" id="image-button">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 13l7-7a3 3 0 1 1 4 4l-9 9a5 5 0 0 1-7-7l9-9"/></svg>图片
+            </button>
+            <input type="file" id="image-file" accept="image/png,image/jpeg,image/webp" hidden>
+          </div>
+        </form>
+      </section>
+
+      <section id="database-page" class="page" aria-label="数据库资源管理" hidden>
+        <h1>数据库资源管理</h1>
+        <p id="database-context" class="muted"></p>
+        <p id="database-notice" role="status" hidden></p>
+        <div class="tabs" role="tablist" aria-label="数据库资源">
+          <button type="button" id="tab-resources" role="tab" data-tab="resources" aria-controls="resources" aria-selected="true">数据库</button>
+          <button type="button" id="tab-schema" role="tab" data-tab="schema" aria-controls="schema" aria-selected="false" tabindex="-1">库表结构</button>
+          <button type="button" id="tab-table" role="tab" data-tab="table" aria-controls="table" aria-selected="false" tabindex="-1">表数据</button>
+          <button type="button" id="tab-execution" role="tab" data-tab="execution" aria-controls="execution" aria-selected="false" tabindex="-1">执行详情</button>
+        </div>
+        <div id="resources" role="tabpanel" aria-labelledby="tab-resources">
+          <label class="field">选择数据库<select id="database-select"></select></label>
+          <label class="field">上传 SQLite 数据库<input id="database-file" type="file" accept=".sqlite,.db"></label>
+          <div class="actions">
+            <button type="button" id="refresh-databases">刷新数据库列表</button>
+            <button type="button" id="delete-database">删除所选本地数据库</button>
+          </div>
+          <hr>
+          <form id="database-create" class="form">
+            <label class="field">数据库名称（不含扩展名）<input name="name" placeholder="例如：my_project" maxlength="100" required></label>
+            <button type="submit">创建空白数据库</button>
+          </form>
+        </div>
+        <div id="schema" role="tabpanel" aria-labelledby="tab-schema" hidden></div>
+        <div id="table" role="tabpanel" aria-labelledby="tab-table" hidden>
+          <form id="table-form" class="form">
+            <label class="field">选择数据表<select name="name" required></select></label>
+            <label class="field">返回行数上限（<output id="table-limit">50</output>）<input type="range" name="limit" min="10" max="500" step="10" value="50"></label>
+            <button type="submit">查询表数据</button>
+          </form>
+          <div id="table-result"></div>
+        </div>
+        <div id="execution" role="tabpanel" aria-labelledby="tab-execution" hidden></div>
+      </section>
+
+      <section id="help-page" class="page help-page" aria-label="帮助" hidden>
+        <h1>帮助</h1>
+        <h2>API 配置</h2>
+        <p id="api-status" class="muted" role="status"></p>
+        <p>填写 OpenAI 兼容接口的服务地址、模型和 API Key。配置保存在当前会话的服务器内存中，服务器向你指定的服务方发送请求、问题和相关数据库上下文。</p>
+        <form id="api-form" class="form panel">
+          <label class="field">服务地址（Base URL）<input type="url" name="base_url" required></label>
+          <label class="field">模型名称<input name="model" required></label>
+          <label class="field">API Key<input type="password" name="api_key" autocomplete="new-password" required></label>
+          <label class="field">请求超时（秒）<input type="number" name="timeout" min="1" max="600" required></label>
+          <label><input type="checkbox" name="thinking"> 启用 DashScope 思考模式</label>
+          <div class="actions">
+            <button type="submit">应用 API 配置</button>
+            <button type="button" id="clear-api">清除 API 配置</button>
+          </div>
+        </form>
+        <h2>开始使用</h2>
+        <p>在<strong>数据库资源管理</strong>中选择数据库，回到<strong>对话记录</strong>输入自然语言。系统依次分析问题、生成 SQL、校验并执行。</p>
+        <h2>选择操作模式</h2>
+        <ul>
+          <li>智能识别：自动判断查询、数据写入和结构修改，支持复合任务。</li>
+          <li>数据操作：查询、插入、更新和删除记录。</li>
+          <li>结构修改：创建、修改和删除表结构。</li>
+        </ul>
+        <p>结构修改需确认后执行。复合任务在确认计划后按顺序执行。</p>
+        <h2>数据库资源管理</h2>
+        <p>在数据库、库表结构、表数据和执行详情标签页查看资源。切换数据库会清空当前对话，请先导出需要保留的记录。</p>
+        <h2>提问示例</h2>
+        <ul>
+          <li>查询当前所有未归还的借阅记录</li>
+          <li>向 Student 表新增一条学生记录，学号 S1006，姓名 李青，班级 软工2302</li>
+          <li>创建一张课程表，包含课程编号、课程名、学分，并插入 3 条测试数据</li>
+        </ul>
+        <h2>OCR 配置引导</h2>
+        <p id="ocr-status" role="status"></p>
+        <button type="button" id="refresh-ocr">重新检测 OCR</button>
+        <ol>
+          <li><a href="https://github.com/UB-Mannheim/tesseract/wiki" target="_blank" rel="noopener noreferrer">安装 Tesseract</a>，选择简体中文和英语语言包。</li>
+          <li>在终端运行 <code>tesseract --version</code> 验证安装，重启应用后重新检测。</li>
+          <li>回到对话页，从输入框左下方上传 PNG、JPG 或 WebP 图片，识别结果会自动发送。</li>
+        </ol>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

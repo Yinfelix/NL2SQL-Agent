@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from openai import OpenAI
+from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI
 
 
 @dataclass(frozen=True)
@@ -95,10 +95,18 @@ class OpenAICompatibleLLM:
                 extra_body=extra_body,
             )
         except Exception as error:
+            if isinstance(error, APITimeoutError):
+                message = "LLM 请求超时，请稍后重试或调整超时时间。"
+            elif isinstance(error, APIConnectionError):
+                message = "LLM 连接失败，请检查网络和服务地址。"
+            elif isinstance(error, APIStatusError):
+                message = f"LLM 请求失败，HTTP {error.status_code}。请检查凭据、额度和模型权限。"
+            else:
+                message = "LLM 请求失败，请检查接口配置后重试。"
             return LLMCallResult(
                 response=None,
                 failure_type="request_error",
-                failure_message=f"LLM 调用失败: {error}",
+                failure_message=message,
             )
 
         choices = getattr(response, "choices", None) or []

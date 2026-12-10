@@ -14,7 +14,7 @@
 ```mermaid
 flowchart LR
     user[用户]
-    ui[Web UI<br/>Streamlit]
+    ui[浏览器界面<br/>HTML、CSS、JavaScript]
 
     subgraph app[应用编排层]
         orchestrator[Agent Orchestrator<br/>查询流程编排]

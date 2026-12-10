@@ -1,1 +1,1 @@
-"""Streamlit interface and pipeline orchestration."""
+"""Web interface and pipeline orchestration."""

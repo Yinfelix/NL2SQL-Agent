@@ -1,150 +1,163 @@
 from __future__ import annotations
 
+import io
+import json
 import sqlite3
 import tempfile
 import unittest
+from contextlib import ExitStack, closing
 from pathlib import Path
 from unittest.mock import patch
 
-from streamlit.testing.v1 import AppTest
-
-from nl2sql_agent.app.ui import _build_chat_history_export, _format_assistant_message, _llm_failure_guidance, _make_unique_column_names, _validate_sqlite_database
-from nl2sql_agent.core.models import NL2SQLResponse, OPERATION_MODE_DDL, PipelineResult, QueryAnalysis, RoutedDatabase, ValidationResult
-from nl2sql_agent.paths import ROOT_DIR
+from nl2sql_agent.app.main import create_app
+from nl2sql_agent.core.models import SubTaskResult
 
 
-class UITestCase(unittest.TestCase):
-    def test_navigation_keeps_chat_and_mode_between_pages(self) -> None:
-        app = AppTest.from_file(
-            str(ROOT_DIR / "src" / "nl2sql_agent" / "app" / "main.py"), default_timeout=15
-        ).run()
-        self.assertFalse(app.exception)
-        self.assertFalse(app.session_state["sidebar_open"])
-        self.assertEqual(app.session_state["active_page"], "对话记录")
-        history = list(app.session_state["chat_history"])
+REQUEST_HEADERS = {"X-NL2SQL-Request": "1"}
+QUERY = "消费最高的 5 位客户是谁"
 
-        app.button(key="sidebar_toggle").click().run()
-        self.assertTrue(app.session_state["sidebar_open"])
-        app.selectbox(key="chat_mode_selector").select("结构修改").run()
-        self.assertIn("输入结构修改", app.chat_input(key="question_input").placeholder)
 
-        app.button(key="nav_数据库资源管理").click().run()
-        self.assertFalse(app.exception)
-        self.assertEqual([tab.label for tab in app.tabs], ["数据库", "库表结构", "表数据", "执行详情"])
-        self.assertEqual(len(app.chat_input), 0)
-        self.assertTrue(app.selectbox(key="database_selector").options)
-        self.assertFalse(any("OCR 配置引导" in item.value for item in app.markdown))
+class WebUITestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        stack = self.enterContext(ExitStack())
+        directory = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.database_dir = directory / "local"
+        for name, path in {
+            "LOCAL_DATABASE_DIR": self.database_dir,
+            "LOCAL_METADATA_DIR": directory / "metadata",
+            "LOCAL_SEMANTIC_DIR": directory / "semantic",
+            "LOCAL_EXAMPLES_DIR": directory / "examples",
+        }.items():
+            stack.enter_context(patch(f"nl2sql_agent.core.local_db_assets.{name}", path))
+        stack.enter_context(patch("nl2sql_agent.app.web_support.LOCAL_DATABASE_DIR", self.database_dir))
+        stack.enter_context(patch.dict("os.environ", {"NL2SQL_ENABLE_SPIDER_RAG": "false"}))
+        self.app = create_app()
+        self.app.testing = True
+        self.client = self.app.test_client()
 
-        app.button(key="nav_帮助").click().run()
-        self.assertFalse(app.exception)
-        self.assertTrue(any("OCR 配置引导" in item.value for item in app.markdown))
-        self.assertEqual(len(app.tabs), 0)
-        self.assertEqual(len(app.chat_input), 0)
+    def stream(self, path, **kwargs) -> tuple[list[dict], dict]:
+        response = self.client.post(path, headers=REQUEST_HEADERS, buffered=True, **kwargs)
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        self.assertEqual(response.mimetype, "application/x-ndjson")
+        events = [json.loads(line) for line in response.get_data(as_text=True).splitlines()]
+        self.assertNotIn("error", [event["event"] for event in events], events)
+        self.assertEqual(events[-1]["event"], "state")
+        return events[:-1], events[-1]["state"]
 
-        app.button(key="nav_对话记录").click().run()
-        self.assertFalse(app.exception)
-        self.assertEqual(app.session_state["chat_history"], history)
-        self.assertEqual(app.selectbox(key="chat_mode_selector").value, "结构修改")
-        self.assertEqual(app.session_state["operation_mode"], OPERATION_MODE_DDL)
+    def test_native_entry_and_streamed_query(self) -> None:
+        with self.client.get("/") as page:
+            self.assertIn("/static/main.js", page.get_data(as_text=True))
+            self.assertIn("/static/styles.css", page.get_data(as_text=True))
+        for path in ("/static/main.js", "/static/styles.css"):
+            with self.client.get(path) as asset:
+                self.assertEqual(asset.status_code, 200)
+        events, state = self.stream("/api/chat", json={"question": QUERY, "mode": "dml"})
+        self.assertEqual(events[0]["message"]["content"], QUERY)
+        self.assertIn("execution", [event.get("stage") for event in events])
+        message = state["messages"][-1]
+        self.assertIn("LIMIT 5", message["sql"])
+        self.assertEqual(len(message["table"]["rows"]), 5)
+        self.assertEqual(message["routing"]["name"], "Chinook")
+        self.assertEqual(self.client.get("/api/execution").json["details"]["sql"], message["sql"])
+        self.assertEqual(self.app.test_client().get("/api/state").json["messages"], [])
 
-    def test_composer_dispatches_question_with_selected_mode(self) -> None:
-        app = AppTest.from_file(
-            str(ROOT_DIR / "src" / "nl2sql_agent" / "app" / "main.py"), default_timeout=15
-        ).run()
-        app.selectbox(key="chat_mode_selector").select("结构修改").run()
-        with patch("nl2sql_agent.app.ui._handle_user_question") as handle_question:
-            app.chat_input(key="question_input").set_value("创建课程表").run()
-        self.assertFalse(app.exception)
-        handle_question.assert_called_once()
-        self.assertEqual(handle_question.call_args.args[1:], ("创建课程表", OPERATION_MODE_DDL))
+    def test_api_configuration_is_session_only_and_clearable(self) -> None:
+        with patch.dict("os.environ", {
+            "DASHSCOPE_API_KEY": "ignored-environment-key", "NL2SQL_TIMEOUT_SECONDS": "not-a-number",
+        }):
+            initial = self.client.get("/api/state").json["api"]
+        self.assertFalse(initial["configured"])
+        data = {"base_url": "https://api.example.com/v1/", "model": "test-model", "api_key": "session-key",
+                "timeout": 30, "thinking": False}
+        for url in ("http://example.com/v1", "https://user:password@example.com/v1", "https://example.com/v1?key=test"):
+            with self.subTest(url=url):
+                result = self.client.put("/api/config", json={**data, "base_url": url}, headers=REQUEST_HEADERS)
+                self.assertEqual(result.status_code, 400)
+        self.assertEqual(self.client.put("/api/config", json=data).status_code, 403)
+        result = self.client.put("/api/config", json=data, headers=REQUEST_HEADERS)
+        self.assertTrue(result.json["api"]["configured"])
+        self.assertNotIn("session-key", result.get_data(as_text=True))
+        self.assertNotIn("Set-Cookie", result.headers)
+        self.assertFalse(self.app.test_client().get("/api/state").json["api"]["configured"])
+        with patch("nl2sql_agent.app.web_session.NL2SQLOrchestrator") as build:
+            build.return_value.plan_compound.return_value = ["第一步", "第二步"]
+            self.stream("/api/chat", json={"question": QUERY, "mode": "auto"})
+        configured = build.call_args.args[0]
+        self.assertEqual(configured.llm_api_key, "session-key")
+        self.assertEqual(configured.llm_generation_model, "test-model")
+        self.assertEqual(configured.llm_base_url, "https://api.example.com/v1")
+        self.assertFalse(self.client.delete("/api/config", headers=REQUEST_HEADERS).json["api"]["configured"])
 
-    def test_composer_dispatches_image_with_selected_mode(self) -> None:
-        app = AppTest.from_file(
-            str(ROOT_DIR / "src" / "nl2sql_agent" / "app" / "main.py"), default_timeout=15
-        ).run()
-        app.selectbox(key="chat_mode_selector").select("结构修改").run()
-        image = object()
+    def test_selected_database_ddl_requires_confirmation_and_cancel(self) -> None:
+        created = self.client.post("/api/databases", json={"name": "web_test"}, headers=REQUEST_HEADERS)
+        self.assertEqual(created.status_code, 200, created.json)
+        path = self.database_dir / "web_test.sqlite"
+        question = {"question": "创建表 CourseRecord，包含 course_id INTEGER, course_name TEXT, credit INTEGER", "mode": "ddl"}
+
+        def tables():
+            with closing(sqlite3.connect(path)) as connection:
+                return connection.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+
+        _, pending = self.stream("/api/chat", json=question)
+        self.assertEqual(pending["pending"]["kind"], "ddl")
+        self.assertEqual(tables(), [])
+        _, cancelled = self.stream("/api/chat/decision", json={"confirm": False})
+        self.assertIsNone(cancelled["pending"])
+        self.assertEqual(tables(), [])
+        self.stream("/api/chat", json=question)
+        _, confirmed = self.stream("/api/chat/decision", json={"confirm": True})
+        self.assertIsNone(confirmed["pending"])
+        self.assertEqual(tables(), [("CourseRecord",)])
+        self.assertEqual(self.client.get("/api/databases/schema").json["tables"][0]["name"], "CourseRecord")
+        preview = self.client.get("/api/databases/table", query_string={"name": "CourseRecord", "limit": 50})
+        self.assertEqual(preview.json, {"columns": ["course_id", "course_name", "credit"], "rows": []})
+        switched = self.client.put("/api/databases", json={"name": ""}, headers=REQUEST_HEADERS)
+        self.assertEqual(switched.json["state"]["messages"], [])
+
+    def test_compound_tasks_resume_without_reexecuting_completed_step(self) -> None:
+        first = SubTaskResult(1, "第一步", "", True, "完成")
+        failure = SubTaskResult(2, "第二步", "", False, "请重试")
+        last = SubTaskResult(2, "第二步", "", True, "完成")
         with (
-            patch("nl2sql_agent.app.ui.st.file_uploader", side_effect=[image, None]),
-            patch("nl2sql_agent.app.ui._handle_image_input") as handle_image,
+            patch("nl2sql_agent.app.orchestrator.NL2SQLOrchestrator.plan_compound", return_value=["第一步", "第二步"]),
+            patch("nl2sql_agent.app.orchestrator.NL2SQLOrchestrator.execute_compound_stream") as execute,
         ):
-            app.run()
-        self.assertFalse(app.exception)
-        handle_image.assert_called_once()
-        self.assertIs(handle_image.call_args.args[0], image)
-        self.assertEqual(handle_image.call_args.args[2], OPERATION_MODE_DDL)
-        self.assertEqual(app.session_state["image_upload_counter"], 1)
+            _, pending = self.stream("/api/chat", json={"question": QUERY, "mode": "auto"})
+            self.assertEqual(pending["pending"]["steps"], ["第一步", "第二步"])
+            execute.assert_not_called()
+            execute.return_value = iter([("step_done", first), ("step_done", failure), ("done", (first, failure))])
+            _, stopped = self.stream("/api/chat/decision", json={"confirm": True})
+            self.assertEqual(stopped["retry"], 2)
+            execute.return_value = iter([("step_done", last), ("done", (first, last))])
+            _, complete = self.stream("/api/chat/resume")
+            self.assertEqual(execute.call_args.kwargs, {"start_index": 1, "prior_results": (first,)})
+            self.assertIsNone(complete["retry"])
+            self.assertEqual(len(complete["messages"][-1]["steps"]), 2)
 
-    def test_make_unique_column_names_for_join_result(self) -> None:
-        columns = ["id", "name", "country", "id", "customer_id", "amount", "year"]
-
-        unique_columns = _make_unique_column_names(columns)
-
-        self.assertEqual(
-            unique_columns,
-            ["id", "name", "country", "id_2", "customer_id", "amount", "year"],
+    def test_upload_rejects_non_database_and_accepts_valid_sqlite(self) -> None:
+        rejected = self.client.post(
+            "/api/databases", data={"database": (io.BytesIO(b"not SQLite"), "invalid.db")}, headers=REQUEST_HEADERS,
         )
-
-    def test_assistant_message_shows_routing_and_row_limit_context(self) -> None:
-        response = NL2SQLResponse(
-            pipeline=PipelineResult(
-                analysis=QueryAnalysis(original_question="问题", normalized_question="问题", tokens=()),
-                retrievals=(),
-                example_candidates=(),
-                routed_database=RoutedDatabase(
-                    database_id="demo",
-                    display_name="<Demo>",
-                    reason="test",
-                ),
-            ),
-            prompt="",
-            draft=None,
-            validation=ValidationResult(is_valid=True, message="ok"),
-            answer_text="查询完成",
+        self.assertEqual(rejected.status_code, 400)
+        self.assertEqual(list(self.database_dir.iterdir()), [])
+        with closing(sqlite3.connect(":memory:")) as connection:
+            connection.execute('CREATE TABLE "sample table" (id INTEGER);')
+            connection.execute('INSERT INTO "sample table" VALUES (1);')
+            content = connection.serialize()
+        uploaded = self.client.post(
+            "/api/databases", data={"database": (io.BytesIO(content), "sample.db")}, headers=REQUEST_HEADERS,
         )
+        self.assertEqual(uploaded.status_code, 200, uploaded.json)
+        self.assertEqual(uploaded.json["state"]["database"], "sample.db")
+        preview = self.client.get("/api/databases/table", query_string={"name": "sample table", "limit": 50})
+        self.assertEqual(preview.json, {"columns": ["id"], "rows": [[1]]})
+        deleted = self.client.delete("/api/databases", headers=REQUEST_HEADERS)
+        self.assertEqual(deleted.json["files"], [])
+        self.assertEqual(deleted.json["state"]["database"], "")
 
-        message = _format_assistant_message(response)
-
-        self.assertIn("数据库：&lt;Demo&gt;", message)
-        self.assertIn("候选表：无", message)
-        self.assertIn("自动限制为 100 行", message)
-
-    def test_chat_history_export_keeps_user_and_assistant_messages(self) -> None:
-        exported = _build_chat_history_export(
-            [
-                {"role": "user", "content": "查一下客户"},
-                {"role": "assistant", "content": "查询完成"},
-            ]
-        )
-
-        self.assertIn("用户：\n查一下客户", exported)
-        self.assertIn("助手：\n查询完成", exported)
-
-    def test_sqlite_upload_validation_checks_header_and_integrity(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            database_path = Path(directory) / "valid.sqlite"
-            connection = sqlite3.connect(database_path)
-            try:
-                connection.execute("CREATE TABLE sample (id INTEGER)")
-            finally:
-                connection.close()
-
-            _validate_sqlite_database(database_path)
-
-            invalid_path = Path(directory) / "invalid.sqlite"
-            invalid_path.write_bytes(b"not a database")
-            with self.assertRaisesRegex(ValueError, "不是有效的 SQLite"):
-                _validate_sqlite_database(invalid_path)
-
-    def test_llm_failure_guidance_distinguishes_common_failures(self) -> None:
-        timeout_hint = _llm_failure_guidance("request_error", "connect timeout")
-        auth_hint = _llm_failure_guidance("request_error", "401 unauthorized")
-        setup_hint = _llm_failure_guidance("not_configured", "missing key")
-
-        self.assertIn("NL2SQL_TIMEOUT_SECONDS", timeout_hint)
-        self.assertIn("API Key", auth_hint)
-        self.assertIn("NL2SQL_API_KEY", setup_hint)
-
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_image_upload_dispatches_ocr_question_with_selected_mode(self) -> None:
+        with patch("nl2sql_agent.app.main.image_question", return_value=QUERY) as ocr:
+            _, state = self.stream("/api/chat", data={"image": (io.BytesIO(b"image"), "sample.png"), "mode": "dml"})
+        ocr.assert_called_once_with(b"image", "dml")
+        self.assertEqual(state["messages"][0]["content"], QUERY)
+        self.assertEqual(len(state["messages"][-1]["table"]["rows"]), 5)

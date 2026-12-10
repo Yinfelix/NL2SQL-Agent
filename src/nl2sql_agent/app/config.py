@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -20,7 +20,7 @@ class Settings:
     spider_semantic_layer_dir: Path = DATA_DIR / "processed" / "spider" / "semantic_layers"
     spider_examples_path: Path = DATA_DIR / "processed" / "spider" / "examples.json"
     enable_spider_rag: bool = True
-    llm_api_key: str = ""
+    llm_api_key: str = field(default="", repr=False)
     llm_base_url: str = "https://api.openai.com/v1"
     llm_model: str = ""
     llm_timeout_seconds: int = 45
@@ -30,6 +30,10 @@ class Settings:
     llm_generation_model: str = ""
     llm_repair_model: str = ""
     llm_answer_model: str = ""
+
+
+def spider_rag_enabled() -> bool:
+    return os.getenv("NL2SQL_ENABLE_SPIDER_RAG", "true").lower() == "true"
 
 
 def get_settings() -> Settings:
@@ -54,7 +58,7 @@ def get_settings() -> Settings:
         llm_api_key=api_key,
         llm_base_url=base_url,
         llm_model=model,
-        enable_spider_rag=os.getenv("NL2SQL_ENABLE_SPIDER_RAG", "true").lower() == "true",
+        enable_spider_rag=spider_rag_enabled(),
         llm_timeout_seconds=int(os.getenv("NL2SQL_TIMEOUT_SECONDS", "45")),
         llm_enable_thinking=(os.getenv("NL2SQL_ENABLE_THINKING", "true").lower() == "true") if "dashscope.aliyuncs.com" in base_url else False,
         llm_analysis_model=os.getenv("NL2SQL_ANALYSIS_MODEL") or model,

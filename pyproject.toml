@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "nl2sql-agent"
 version = "0.1.0"
-description = "A local NL2SQL application with a Streamlit interface"
+description = "A local NL2SQL application with a native web interface"
 readme = "README.md"
 dynamic = ["dependencies"]
 
@@ -17,6 +17,9 @@ dependencies = {file = ["requirements.txt"]}
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"nl2sql_agent.app" = ["static/*.html", "static/*.css", "static/*.js"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

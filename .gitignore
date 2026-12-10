@@ -18,6 +18,9 @@ htmlcov/
 .hypothesis/
 
 .streamlit/secrets.toml
+.env
+.env.*
+!.env.example
 
 .DS_Store
 Thumbs.db
