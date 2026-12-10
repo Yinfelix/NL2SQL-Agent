@@ -130,11 +130,7 @@ NL2SQL-Agent/
 ├── scripts/                # 数据准备、资产构建和评估脚本
 ├── tests/                  # 自动化测试
 └── docs/
-    ├── system_architecture.md
-    ├── system_architecture_ppt.md
-    ├── planning/           # 项目设计方案
-    ├── research/           # 前期调研
-    └── history/            # 历史进展记录
+    └── system_architecture.md
 ```
 
-设计方案见 [plan.md](docs/planning/plan.md)，调研记录见 [search_result.md](docs/research/search_result.md)，历史进展见 [PROGRESS.md](docs/history/PROGRESS.md)。历史文档中的旧目录用于记录当时的实现，当前目录和启动命令以本页为准。
+系统结构见[架构图](docs/system_architecture.md)。AI 提示词放在 `docs/prompts/`，汇报稿件和中间文件放在 `docs/reporting/`，汇报专用脚本放在 `scripts/reporting/`。这些目录由 Git 忽略，文件保留在本地。

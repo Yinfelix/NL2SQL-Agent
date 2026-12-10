@@ -29,3 +29,13 @@ dist/
 build/
 release/
 *.zip
+
+/CLAUDE.md
+/docs/prompts/
+/docs/**/*.prompt.md
+/docs/reporting/
+/docs/system_architecture_ppt.md
+/docs/history/
+/docs/planning/
+/docs/research/
+/scripts/reporting/
