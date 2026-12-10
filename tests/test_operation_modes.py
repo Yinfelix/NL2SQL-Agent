@@ -4,6 +4,8 @@ import sqlite3
 import tempfile
 import unittest
 from dataclasses import replace
+import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -12,7 +14,9 @@ from nl2sql_agent.app.config import get_settings
 from nl2sql_agent.app.orchestrator import NL2SQLOrchestrator
 from nl2sql_agent.core.local_db_assets import build_local_database_assets, delete_local_database_assets
 from nl2sql_agent.core.llm_client import LLMCallResult, LLMResponse
+from nl2sql_agent.core.multi_agent import AgentResponseError
 from nl2sql_agent.core.models import AgentTrace, GenerationDiagnostics, OPERATION_MODE_AUTO, OPERATION_MODE_DDL, OPERATION_MODE_DML, QueryExecution, SQLDraft, SubTaskResult
+from nl2sql_agent.core.query_analyzer import QueryAnalyzer
 from nl2sql_agent.core.sql_validator import SQLValidator
 
 
@@ -51,6 +55,56 @@ class _StubLLM:
         return LLMCallResult(response=LLMResponse(content=self.content, model="stub-model"))
 
 
+class _PipelineLLM(_StubLLM):
+    def __init__(self) -> None:
+        super().__init__("")
+
+    def chat_with_diagnostics(self, system_prompt, user_prompt, **kwargs):
+        if "任务规划器" in system_prompt:
+            content = "SINGLE"
+        elif "semantic analysis agent" in system_prompt:
+            question = self._extract_question(user_prompt, "用户问题:")
+            analysis = QueryAnalyzer().analyze(question).__dict__.copy()
+            analysis["generation_reason"] = analysis["generation_reason"] or "AI 分析确认进入 SQL 流程。"
+            content = json.dumps(analysis, ensure_ascii=False)
+        elif "semantic interpretation agent" in system_prompt:
+            question = self._extract_question(user_prompt, "原始问题:")
+            content = json.dumps({
+                "rewritten_question": question,
+                "resolved_metric": "",
+                "resolved_entity": "",
+                "assumptions": [],
+                "confidence": 0.9,
+            }, ensure_ascii=False)
+        elif "SQL generation agent" in system_prompt:
+            question = self._extract_question(user_prompt, "用户问题:")
+            content = self._generate_sql(question)
+        elif "SQL 类型: create" in user_prompt or "SQL 类型: alter" in user_prompt:
+            content = "数据库结构已更新"
+        else:
+            content = "影响 1 行数据"
+        return LLMCallResult(response=LLMResponse(content=content, model="stub-model"))
+
+    @staticmethod
+    def _extract_question(prompt: str, marker: str) -> str:
+        match = re.search(rf"{re.escape(marker)}\s*(.+)", prompt)
+        return match.group(1).splitlines()[0].strip() if match else ""
+
+    @staticmethod
+    def _generate_sql(question: str) -> str:
+        if "有多少条记录" in question:
+            return "SELECT COUNT(*) FROM Student;"
+        if "新增一条记录" in question:
+            return "INSERT INTO Student(student_id, name, class_name) VALUES ('S1002', '李青', '软工2302');"
+        if "更新 Student 表" in question:
+            return "UPDATE Student SET class_name = '软工2401' WHERE student_id = 'S1001';"
+        if "创建表 CourseRecord" in question:
+            return "CREATE TABLE CourseRecord (course_id INTEGER, course_name TEXT, credit INTEGER);"
+        if "新增字段 nickname" in question:
+            return "ALTER TABLE Student ADD COLUMN nickname TEXT;"
+        return "SELECT * FROM Student;"
+
+
 class OperationModePipelineTestCase(unittest.TestCase):
     def setUp(self) -> None:
         self.temp_dir = tempfile.TemporaryDirectory()
@@ -64,15 +118,23 @@ class OperationModePipelineTestCase(unittest.TestCase):
             semantic_layer_path=asset_paths["semantic"],
             demo_questions_path=asset_paths["examples"],
             enable_spider_rag=False,
-            llm_api_key="",
-            llm_model="",
-            llm_analysis_model="",
-            llm_thinking_model="",
-            llm_generation_model="",
-            llm_repair_model="",
-            llm_answer_model="",
+            llm_api_key="test-key",
+            llm_model="test-model",
+            llm_analysis_model="test-model",
+            llm_thinking_model="test-model",
+            llm_generation_model="test-model",
+            llm_repair_model="test-model",
+            llm_answer_model="test-model",
         )
         self.orchestrator = NL2SQLOrchestrator(settings)
+        self.llm = _PipelineLLM()
+        self.orchestrator.llm_client = self.llm
+        self.orchestrator.thinking_agent.llm = self.llm
+        self.orchestrator.answer_agent.llm = self.llm
+        for agent in self.orchestrator.analysis_agents.values():
+            agent.llm = self.llm
+        for agent in self.orchestrator.generation_agents.values():
+            agent.llm = self.llm
         self.validator = SQLValidator()
 
     def tearDown(self) -> None:
@@ -180,7 +242,7 @@ class OperationModePipelineTestCase(unittest.TestCase):
 
         self.assertIsNotNone(response.draft)
         assert response.draft is not None
-        self.assertEqual(response.draft.source, "generic:count_rows")
+        self.assertEqual(response.draft.source, "llm_generation_agent")
         self.assertIn("COUNT(*)", response.draft.sql.upper())
         self.assertIn("FROM Student", response.draft.sql)
         self.assertTrue(response.validation.is_valid)
@@ -197,7 +259,7 @@ class OperationModePipelineTestCase(unittest.TestCase):
 
         self.assertIsNotNone(response.draft)
         assert response.draft is not None
-        self.assertEqual(response.draft.source, "generic:insert_row")
+        self.assertEqual(response.draft.source, "llm_generation_agent")
         self.assertIn("INSERT INTO Student", response.draft.sql)
         self.assertTrue(response.validation.is_valid)
         self.assertIsNotNone(response.execution)
@@ -221,7 +283,7 @@ class OperationModePipelineTestCase(unittest.TestCase):
 
         self.assertIsNotNone(response.draft)
         assert response.draft is not None
-        self.assertEqual(response.draft.source, "generic:update_row")
+        self.assertEqual(response.draft.source, "llm_generation_agent")
         self.assertIn("UPDATE Student", response.draft.sql)
         self.assertTrue(response.validation.is_valid)
         self.assertIsNotNone(response.execution)
@@ -245,7 +307,7 @@ class OperationModePipelineTestCase(unittest.TestCase):
 
         self.assertIsNotNone(response.draft)
         assert response.draft is not None
-        self.assertEqual(response.draft.source, "generic:create_table")
+        self.assertEqual(response.draft.source, "llm_generation_agent")
         self.assertIn("CREATE TABLE CourseRecord", response.draft.sql)
         self.assertTrue(response.validation.is_valid)
         self.assertIsNotNone(response.execution_confirmation)
@@ -277,7 +339,7 @@ class OperationModePipelineTestCase(unittest.TestCase):
 
         self.assertIsNotNone(response.draft)
         assert response.draft is not None
-        self.assertEqual(response.draft.source, "generic:add_column")
+        self.assertEqual(response.draft.source, "llm_generation_agent")
         self.assertIn("ALTER TABLE Student ADD COLUMN nickname TEXT", response.draft.sql)
         self.assertTrue(response.validation.is_valid)
         self.assertIsNotNone(response.execution_confirmation)
@@ -327,6 +389,22 @@ class OperationModePipelineTestCase(unittest.TestCase):
         self.assertIsNotNone(confirmed_response.execution)
         assert confirmed_response.execution is not None
         self.assertTrue(confirmed_response.execution.succeeded)
+
+    def test_invalid_ai_generation_does_not_use_rule_sql(self) -> None:
+        generation_agent = self.orchestrator.generation_agents[self.orchestrator.default_database_id]
+        generation_agent.llm = _StubLLM("无法生成 SQL")
+
+        response = self.orchestrator.answer_question(
+            "创建一张课程表，包含课程编号、课程名、学分",
+            operation_mode=OPERATION_MODE_DDL,
+        )
+
+        self.assertIsNone(response.draft)
+        self.assertFalse(response.validation.is_valid)
+        self.assertIsNotNone(response.generation_diagnostics)
+        assert response.generation_diagnostics is not None
+        self.assertEqual(response.generation_diagnostics.strategy, "llm_invalid_output")
+        self.assertEqual([update.stage for update in response.stage_updates], ["analysis", "thinking", "generation"])
 
     def test_unsupported_request_stops_before_generation(self) -> None:
         response = self.orchestrator.answer_question(
@@ -472,6 +550,23 @@ class OperationModePipelineTestCase(unittest.TestCase):
         assert response.execution is not None
         self.assertFalse(response.execution.succeeded)
         self.assertEqual(response.execution.error_message, response.validation.message)
+
+    def test_orchestrator_requires_ai_configuration(self) -> None:
+        settings = replace(
+            get_settings(),
+            llm_api_key="",
+            llm_model="",
+            llm_analysis_model="",
+            llm_thinking_model="",
+            llm_generation_model="",
+            llm_repair_model="",
+            llm_answer_model="",
+        )
+
+        with self.assertRaises(AgentResponseError) as raised:
+            NL2SQLOrchestrator(settings)
+
+        self.assertEqual(raised.exception.failure_type, "not_configured")
 
     @staticmethod
     def _create_test_database(database_path: Path) -> None:

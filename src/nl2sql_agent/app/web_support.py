@@ -215,7 +215,7 @@ def _llm_failure_guidance(failure_type: str, message: str) -> str:
         return "模型返回内容不可用，可调整问题描述或切换模型后重试。"
     if failure_type == "failed":
         return "可补充表名、字段或目标条件后重试。"
-    return "请在帮助页检查 API 配置，也可使用本地规则与样例继续查询。"
+    return "请在帮助页检查 API 配置后重试。"
 
 
 def subtask_data(result: SubTaskResult) -> dict:
@@ -231,6 +231,16 @@ def assistant_message(response: NL2SQLResponse) -> dict:
     route = response.pipeline.routed_database
     notice = response.generation_diagnostics
     confirmation = response.execution_confirmation
+    diagnostics = [
+        {"stage": trace.agent_name, "failure_type": trace.strategy, "message": trace.detail}
+        for trace in response.agent_traces
+        if trace.strategy in {
+            "request_error", "client_unavailable", "empty_choices", "empty_content",
+            "llm_invalid_output", "invalid_json",
+        }
+        or "LLM 回答失败" in trace.detail
+        or "LLM 错误解释失败" in trace.detail
+    ]
     return {
         "role": "assistant",
         "content": response.answer_text.strip() or "当前没有可展示的回答。",
@@ -242,5 +252,6 @@ def assistant_message(response: NL2SQLResponse) -> dict:
             "name": route.display_name, "tables": [hit.table_name for hit in response.pipeline.retrievals[:3]],
         } if route else None,
         "guidance": _llm_failure_guidance(notice.strategy, notice.message) if notice else None,
+        "diagnostics": diagnostics,
         "steps": [subtask_data(result) for result in response.sub_results],
     }

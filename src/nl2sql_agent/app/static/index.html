@@ -76,7 +76,8 @@
           <button type="button" id="tab-execution" role="tab" data-tab="execution" aria-controls="execution" aria-selected="false" tabindex="-1">执行详情</button>
         </div>
         <div id="resources" role="tabpanel" aria-labelledby="tab-resources">
-          <label class="field">选择数据库<select id="database-select"></select></label>
+          <label class="field">从已有数据库选择<select id="database-select"></select></label>
+          <hr>
           <label class="field">上传 SQLite 数据库<input id="database-file" type="file" accept=".sqlite,.db"></label>
           <div class="actions">
             <button type="button" id="refresh-databases">刷新数据库列表</button>
@@ -84,8 +85,9 @@
           </div>
           <hr>
           <form id="database-create" class="form">
+            <label class="field">创建空白数据库</label>
             <label class="field">数据库名称（不含扩展名）<input name="name" placeholder="例如：my_project" maxlength="100" required></label>
-            <button type="submit">创建空白数据库</button>
+            <button type="submit">创建</button>
           </form>
         </div>
         <div id="schema" role="tabpanel" aria-labelledby="tab-schema" hidden></div>
@@ -113,9 +115,11 @@
           <label><input type="checkbox" name="thinking"> 启用 DashScope 思考模式</label>
           <div class="actions">
             <button type="submit">应用 API 配置</button>
+            <button type="button" id="test-api">测试 API 连接</button>
             <button type="button" id="clear-api">清除 API 配置</button>
           </div>
         </form>
+        <p id="api-test-result" role="status" hidden></p>
         <h2>开始使用</h2>
         <p>在<strong>数据库资源管理</strong>中选择数据库，回到<strong>对话记录</strong>输入自然语言。系统依次分析问题、生成 SQL、校验并执行。</p>
         <h2>选择操作模式</h2>

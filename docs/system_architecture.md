@@ -21,14 +21,14 @@ flowchart LR
     end
 
     subgraph core[核心能力层]
-        analyzer[Query Analyzer<br/>问题理解]
+        analyzer[AI Analysis Agent<br/>问题理解]
         retriever[Schema Retriever<br/>Schema 检索与裁剪]
-        mapper[Semantic Mapper<br/>业务术语映射]
+        mapper[AI Semantic Thinking Agent<br/>业务语义澄清]
         builder[Prompt Builder<br/>上下文构造]
-        generator[SQL Generator<br/>候选 SQL 生成]
+        generator[AI SQL Generation Agent<br/>SQL 生成]
         validator[SQL Validator<br/>AST 与安全校验]
         executor[SQL Executor<br/>查询执行]
-        explainer[Result Explainer<br/>结果解释]
+        explainer[AI Answer Agent<br/>结果解释]
     end
 
     subgraph data[数据与知识层]
@@ -45,21 +45,23 @@ flowchart LR
     user --> ui
     ui --> orchestrator
     orchestrator --> analyzer
+    analyzer <--> llm
     analyzer --> retriever
     analyzer --> mapper
+    mapper <--> llm
     retriever --> metadata
     mapper --> semantic
     retriever --> builder
     mapper --> builder
     builder --> examples
     builder --> generator
-    generator --> llm
-    llm --> generator
+    generator <--> llm
     generator --> validator
     validator -->|通过| executor
     executor --> db
     db --> executor
     executor --> explainer
+    explainer <--> llm
     explainer --> orchestrator
     orchestrator --> ui
 ```
@@ -68,13 +70,14 @@ flowchart LR
 
 ### 1. 分阶段生成并校验 SQL
 
-系统不是“问题直接丢给模型”，而是先经过：
+对话流程通过模型完成问题分析、语义澄清、SQL 生成和结果解释，并由确定性组件完成 schema 检索、语句校验及 SQLite 执行：
 
-- 问题理解
+- AI 问题分析
 - schema 检索
-- 语义映射
+- AI 语义澄清
 - prompt 构造
-- SQL 校验
+- AI SQL 生成
+- SQL 校验与执行
 
 当前校验失败会返回诊断信息并终止执行；自动修复能力暂未接入主流程。
 
@@ -90,7 +93,7 @@ SQLite 执行器运行通过校验的单条 SQL。DDL 操作在界面确认后�
 - Semantic Layer
 - Few-shot Examples
 
-这三部分共同构成“不是纯 API 调用”的核心上下文系统。
+这三部分为各 AI 阶段提供数据库结构、业务术语和示例上下文。
 
 ### 4. 扩展边界
 

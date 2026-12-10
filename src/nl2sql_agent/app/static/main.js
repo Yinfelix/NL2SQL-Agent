@@ -133,6 +133,13 @@ function messageView(message) {
   if (message.status) node.append(element("span", message.status[1], `badge ${message.status[0]}`));
   node.append(element("p", message.content));
   if (message.guidance) node.append(element("p", `建议：${message.guidance}`, "muted"));
+  if (message.diagnostic) node.append(disclosure("失效响应摘要", element("pre", message.diagnostic)));
+  for (const diagnostic of message.diagnostics || []) {
+    node.append(disclosure(
+      `${diagnostic.stage} 诊断（${diagnostic.failure_type}）`,
+      element("p", diagnostic.message),
+    ));
+  }
   if (message.routing) {
     const { name, tables } = message.routing;
     node.append(element("p",
@@ -401,7 +408,7 @@ function renderApi() {
   fields.timeout.value = api.timeout;
   fields.thinking.checked = api.thinking;
   fields.api_key.value = "";
-  byId("api-status").textContent = api.configured ? "接口已配置" : "当前使用本地规则和示例检索";
+  byId("api-status").textContent = api.configured ? "接口已配置" : "请配置 API 后开始对话";
 }
 
 async function detectOCR() {
@@ -542,6 +549,21 @@ byId("clear-api").onclick = () => run(async () => {
   updateState(await json("/api/config", "DELETE"));
   renderApi();
   byId("api-status").textContent = state.notice;
+});
+byId("test-api").onclick = () => run(async () => {
+  const resultNode = byId("api-test-result");
+  resultNode.hidden = false;
+  resultNode.className = "";
+  resultNode.textContent = "正在测试 API 连接…";
+  try {
+    const result = await json("/api/config/test", "POST", {});
+    resultNode.className = "success";
+    resultNode.textContent = `API 连接成功：${result.message} · 模型 ${result.model} · ${result.elapsed_ms} ms`;
+  } catch (error) {
+    resultNode.className = "error";
+    resultNode.textContent = `API 连接失败：${error.message}`;
+    throw error;
+  }
 });
 byId("refresh-ocr").onclick = () => run(detectOCR);
 

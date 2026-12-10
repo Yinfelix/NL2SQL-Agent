@@ -8,11 +8,9 @@ class PromptBuilder:
         self,
         question: str,
         semantic_layer: dict | None = None,
-        fallback_analysis: QueryAnalysis | None = None,
         operation_mode: str = OPERATION_MODE_QUERY,
     ) -> str:
         semantic_context = self._build_semantic_overview(semantic_layer or {})
-        fallback_context = self._build_analysis_context(fallback_analysis)
         mode_hint = self._build_operation_mode_hint(operation_mode)
         return (
             "你是 Analysis Agent，负责把自然语言分析问题转成结构化语义槽位。\n"
@@ -32,7 +30,6 @@ class PromptBuilder:
             "- 无法确定的字段请返回空数组、null 或 false，不要编造\n"
             f"当前操作模式: {mode_hint}\n"
             f"用户问题: {question}\n"
-            f"本地兜底分析: {fallback_context}\n"
             "领域语义参考:\n"
             f"{semantic_context}"
         )
@@ -96,6 +93,7 @@ class PromptBuilder:
             "- JSON 字段固定为 rewritten_question, resolved_metric, resolved_entity, assumptions, confidence\n"
             "- rewritten_question 必须是更明确、可以直接交给 SQL 生成器的问题\n"
             "- assumptions 是字符串数组，写出你采用该定义的理由\n"
+            "- 如果原问题语义明确，保留其含义并返回清晰表述，assumptions 返回空数组\n"
             f"原始问题: {question}\n"
             f"问题分析: {analysis_context}\n"
             "可用 schema:\n"

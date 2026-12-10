@@ -9,6 +9,10 @@ from nl2sql_agent.core.models import QueryAnalysis, RoutedDatabase
 TOKEN_PATTERN = re.compile(r"[\u4e00-\u9fff]+|[A-Za-z0-9_]+")
 
 
+class DatabaseRouteError(ValueError):
+    pass
+
+
 class DatabaseRouter:
     def __init__(self, registry: dict[str, DatabaseContext], default_database_id: str = "chinook"):
         self.registry = registry
@@ -30,9 +34,9 @@ class DatabaseRouter:
         question_terms.update(item.lower() for item in analysis.entity_hints)
         question_terms.update(item.lower() for item in analysis.metric_hints)
 
-        best_context = self.registry.get(self.default_database_id) or next(iter(self.registry.values()))
-        best_score = -1
-        best_reason = "未命中更强的库特征，回退到默认数据库。"
+        best_context = None
+        best_score = 0
+        best_reason = ""
 
         for context in self.registry.values():
             score = 0
@@ -67,6 +71,9 @@ class DatabaseRouter:
                     if matched_terms
                     else "该数据库与当前问题词汇最接近。"
                 )
+
+        if best_context is None:
+            raise DatabaseRouteError("无法根据问题内容匹配数据库，请在数据库管理页选择明确的数据库后重试。")
 
         return RoutedDatabase(
             database_id=best_context.profile.database_id,

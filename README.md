@@ -72,9 +72,9 @@ python scripts\create_library_demo_db.py
 
 ## API 配置
 
-在 **帮助 → API 配置** 中填写 API Key、HTTPS 服务地址和模型名称，点击 **应用 API 配置** 后，后续请求统一使用该模型。支持 OpenAI 兼容的 Chat Completions 接口。例如，DashScope 的服务地址为 `https://dashscope.aliyuncs.com/compatible-mode/v1`，模型名称按服务商控制台填写。
+在 **帮助 → API 配置** 中填写 API Key、HTTPS 服务地址和模型名称，点击 **应用 API 配置** 后，后续请求统一使用该模型。系统在每轮对话前检查 API 连通性，同一会话五分钟内复用成功结果。支持 OpenAI 兼容的 Chat Completions 接口。例如，DashScope 的服务地址为 `https://dashscope.aliyuncs.com/compatible-mode/v1`，模型名称按服务商控制台填写。
 
-前端默认使用本地规则模式，应用会话配置后启用模型。API Key 使用密码框输入，保存在服务器内存中；点击 **清除 API 配置** 可回到本地规则模式。服务重启或会话闲置 8 小时后，需要重新填写。接口有效性由后续实际请求验证。
+对话流程要求 API 配置有效。分析、语义理解、SQL 生成、任务规划和结果说明均由 AI 完成；API 调用失败或返回格式无效时，界面显示对应阶段、错误类型和原因。API Key 使用密码框输入，保存在服务器内存中；点击 **清除 API 配置** 后，重新配置 API 才能继续对话。服务重启或会话闲置 8 小时后，需要重新填写。
 
 请使用可信服务地址。密钥、用户问题及相关数据库上下文由应用服务器发送给所选服务商；远程访问应使用 HTTPS，并信任应用运营方。公开仓库与公开部署是两件事，面向公网部署还需要访问控制与网络出口限制。
 
@@ -103,11 +103,11 @@ python scripts\create_library_demo_db.py
 1. **Analysis** — 意图分类、关键词提取
 2. **Analysis gate** — unsupported/irrelevant 提前终止
 3. **Semantic thinking** — 解析模糊词（"热门"、"经典"）
-4. **SQL generation** — LLM 优先，回退到规则+示例
+4. **SQL generation** — AI 根据 schema、检索结果和示例生成 SQL
 5. **Validation** — sqlglot 解析 + 操作模式校验
 6. **DDL confirmation** — 修改表结构前二次确认（单任务）或计划确认（复合任务）
 7. **Execution** — SQLite 执行
-8. **Answer** — 结果自然语言解释，失败时 LLM 诊断原因
+8. **Answer** — AI 解释查询结果或 SQL 执行错误
 
 ### 复合任务
 

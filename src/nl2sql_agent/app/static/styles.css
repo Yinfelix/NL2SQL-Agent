@@ -91,6 +91,8 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 1.5rem 0; }
 .chat-page { max-width: 860px; margin-inline: auto; }
 .help-page { max-width: 960px; margin-inline: auto; }
 .muted { color: var(--muted); font-size: .93rem; }
+.success { color: var(--success); }
+.error { color: var(--error); }
 .welcome { padding: clamp(1.5rem, 8vh, 5rem) 1rem 1.5rem; }
 .welcome strong { color: var(--accent); letter-spacing: .08em; }
 .welcome h1 { margin: .6rem 0; }
@@ -116,6 +118,12 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 1.5rem 0; }
   border-radius: 12px;
   background: var(--surface);
 }
+#messages > details[open] {
+  color: #242933;
+  background: #fff;
+  border-color: #dce1e9;
+}
+#messages > details[open] > summary { color: #242933; }
 .progress::after { content: " …"; animation: pulse 1.3s ease-in-out infinite alternate; color: var(--accent); }
 .progress[hidden]::after { content: none; }
 @keyframes pulse { to { opacity: .35; } }

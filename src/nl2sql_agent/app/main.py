@@ -14,7 +14,6 @@ from typing import Generator
 from flask import Flask, Response, g, request, session
 from werkzeug.exceptions import HTTPException
 
-from nl2sql_agent.app.config import Settings
 from nl2sql_agent.app.web_session import WebSession
 from nl2sql_agent.app.web_support import (
     configure_tesseract, create_database, image_question, import_database, ocr_status, table_data,
@@ -119,9 +118,16 @@ def create_app() -> Flask:
                 web.set_api(_json_body())
                 web.notice = "已应用会话配置，下一次请求将使用新接口。"
             else:
-                web.api = Settings()
-                web.notice = "已清除会话配置，当前使用本地规则和示例检索。"
+                web.clear_api()
+                web.notice = "API 配置已清除，请重新配置有效 API 后继续对话。"
             return web.snapshot()
+
+    @app.post("/api/config/test")
+    def test_config():
+        web: WebSession = g.web
+        with web.lock:
+            result = web.test_api()
+            return result, 200 if result["ok"] else 502
 
     def stream(web: WebSession, events: Generator[dict, None, None]) -> Response:
         def generate():

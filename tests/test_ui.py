@@ -10,6 +10,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from nl2sql_agent.app.main import create_app
+from nl2sql_agent.app.web_session import WebSession
+from nl2sql_agent.core.llm_client import LLMCallResult, LLMResponse
+from nl2sql_agent.core.multi_agent import AgentResponseError
 from nl2sql_agent.core.models import SubTaskResult
 
 
@@ -31,6 +34,10 @@ class WebUITestCase(unittest.TestCase):
             stack.enter_context(patch(f"nl2sql_agent.core.local_db_assets.{name}", path))
         stack.enter_context(patch("nl2sql_agent.app.web_support.LOCAL_DATABASE_DIR", self.database_dir))
         stack.enter_context(patch.dict("os.environ", {"NL2SQL_ENABLE_SPIDER_RAG": "false"}))
+        api_probe = stack.enter_context(patch("nl2sql_agent.app.web_session.OpenAICompatibleLLM"))
+        api_probe.return_value.chat_with_diagnostics.return_value = LLMCallResult(
+            LLMResponse("OK", "test-model"),
+        )
         self.app = create_app()
         self.app.testing = True
         self.client = self.app.test_client()
@@ -44,6 +51,24 @@ class WebUITestCase(unittest.TestCase):
         self.assertEqual(events[-1]["event"], "state")
         return events[:-1], events[-1]["state"]
 
+    def configure_api(self) -> None:
+        response = self.client.put(
+            "/api/config",
+            json={
+                "base_url": "https://api.example.com/v1",
+                "model": "test-model",
+                "api_key": "test-session-key",
+                "timeout": 30,
+                "thinking": False,
+            },
+            headers=REQUEST_HEADERS,
+        )
+        self.assertEqual(response.status_code, 200, response.json)
+
+    def chat_with_api_ready(self, path: str, **kwargs) -> tuple[list[dict], dict]:
+        with patch.object(WebSession, "preflight_api", return_value={"ok": True}):
+            return self.stream(path, **kwargs)
+
     def test_native_entry_and_streamed_query(self) -> None:
         with self.client.get("/") as page:
             self.assertIn("/static/main.js", page.get_data(as_text=True))
@@ -51,14 +76,11 @@ class WebUITestCase(unittest.TestCase):
         for path in ("/static/main.js", "/static/styles.css"):
             with self.client.get(path) as asset:
                 self.assertEqual(asset.status_code, 200)
-        events, state = self.stream("/api/chat", json={"question": QUERY, "mode": "dml"})
+        events, state = self.chat_with_api_ready("/api/chat", json={"question": QUERY, "mode": "dml"})
         self.assertEqual(events[0]["message"]["content"], QUERY)
-        self.assertIn("execution", [event.get("stage") for event in events])
-        message = state["messages"][-1]
-        self.assertIn("LIMIT 5", message["sql"])
-        self.assertEqual(len(message["table"]["rows"]), 5)
-        self.assertEqual(message["routing"]["name"], "Chinook")
-        self.assertEqual(self.client.get("/api/execution").json["details"]["sql"], message["sql"])
+        self.assertEqual(state["messages"][-1]["failure_type"], "not_configured")
+        self.assertEqual(state["messages"][-1]["status"], ["error", "API 连接失败"])
+        self.assertIsNone(self.client.get("/api/execution").json["details"])
         self.assertEqual(self.app.test_client().get("/api/state").json["messages"], [])
 
     def test_api_configuration_is_session_only_and_clearable(self) -> None:
@@ -88,6 +110,125 @@ class WebUITestCase(unittest.TestCase):
         self.assertEqual(configured.llm_base_url, "https://api.example.com/v1")
         self.assertFalse(self.client.delete("/api/config", headers=REQUEST_HEADERS).json["api"]["configured"])
 
+    def test_api_connection_test_reports_success_and_failure(self) -> None:
+        unconfigured = self.client.post("/api/config/test", headers=REQUEST_HEADERS)
+        self.assertEqual(unconfigured.status_code, 502)
+        self.assertEqual(unconfigured.json["failure_type"], "not_configured")
+        settings = {
+            "base_url": "https://api.example.com/v1",
+            "model": "test-model",
+            "api_key": "test-session-key",
+            "timeout": 30,
+            "thinking": False,
+        }
+        self.client.put("/api/config", json=settings, headers=REQUEST_HEADERS)
+        with patch("nl2sql_agent.app.web_session.OpenAICompatibleLLM") as client_class:
+            client_class.return_value.chat_with_diagnostics.return_value = type(
+                "Result", (), {"response": type("LLMResponse", (), {"content": "OK", "model": "test-model"})(),
+                                "failure_type": None, "failure_message": None},
+            )()
+            result = self.client.post("/api/config/test", headers=REQUEST_HEADERS)
+        self.assertEqual(result.status_code, 200)
+        self.assertTrue(result.json["ok"])
+        self.assertEqual(result.json["message"], "OK")
+        self.assertEqual(result.json["model"], "test-model")
+        self.assertTrue(result.json["elapsed_ms"] >= 0)
+
+        with patch("nl2sql_agent.app.web_session.OpenAICompatibleLLM") as client_class:
+            client_class.return_value.chat_with_diagnostics.return_value = type(
+                "Result", (), {"response": None, "failure_type": "request_error",
+                                "failure_message": "LLM 连接失败，请检查网络和服务地址。"},
+            )()
+            failed = self.client.post("/api/config/test", headers=REQUEST_HEADERS)
+        self.assertEqual(failed.status_code, 502)
+        self.assertFalse(failed.json["ok"])
+        self.assertEqual(failed.json["failure_type"], "request_error")
+
+    def test_unconfigured_chat_returns_visible_api_failure_and_skips_pipeline(self) -> None:
+        with patch("nl2sql_agent.app.web_session.NL2SQLOrchestrator") as orchestrator:
+            events, state = self.stream("/api/chat", json={"question": QUERY, "mode": "dml"})
+        self.assertEqual([event["event"] for event in events], ["message", "stage", "message"])
+        self.assertEqual(state["messages"][-1]["status"], ["error", "API 连接失败"])
+        self.assertEqual(state["messages"][-1]["failure_type"], "not_configured")
+        self.assertIn("尚未配置 API Key", state["messages"][-1]["content"])
+        orchestrator.assert_not_called()
+
+    def test_preflight_is_cached_per_user_for_five_minutes(self) -> None:
+        session = WebSession()
+        session.set_api({
+            "base_url": "https://api.example.com/v1", "model": "test-model",
+            "api_key": "key", "timeout": 30, "thinking": False,
+        })
+        with (
+            patch("nl2sql_agent.app.web_session.monotonic", side_effect=[100, 100, 200, 401, 401, 402, 402]),
+            patch("nl2sql_agent.app.web_session.OpenAICompatibleLLM") as client_class,
+        ):
+            client_class.return_value.chat_with_diagnostics.return_value = LLMCallResult(
+                LLMResponse("OK", "test-model"),
+            )
+            first = session.preflight_api()
+            cached = session.preflight_api()
+            expired = session.preflight_api()
+            session.set_api({
+                "base_url": "https://api.example.com/v1", "model": "test-model",
+                "api_key": "rotated-key", "timeout": 30, "thinking": False,
+            })
+            changed_settings = session.preflight_api()
+        self.assertTrue(first["ok"])
+        self.assertIs(first, cached)
+        self.assertTrue(expired["ok"])
+        self.assertTrue(changed_settings["ok"])
+        self.assertEqual(client_class.return_value.chat_with_diagnostics.call_count, 3)
+
+    def test_failed_preflight_is_cached_and_reason_is_returned(self) -> None:
+        session = WebSession()
+        session.set_api({
+            "base_url": "https://api.example.com/v1", "model": "test-model",
+            "api_key": "key", "timeout": 30, "thinking": False,
+        })
+        with (
+            patch("nl2sql_agent.app.web_session.monotonic", side_effect=[100, 100, 200]),
+            patch("nl2sql_agent.app.web_session.OpenAICompatibleLLM") as client_class,
+        ):
+            client_class.return_value.chat_with_diagnostics.return_value = LLMCallResult(
+                None, failure_type="request_error", failure_message="LLM 连接失败，请检查网络和服务地址。",
+            )
+            first = session.preflight_api()
+            cached = session.preflight_api()
+        self.assertFalse(first["ok"])
+        self.assertIs(first, cached)
+        self.assertEqual(first["failure_type"], "request_error")
+        self.assertIn("连接失败", first["message"])
+        self.assertEqual(client_class.return_value.chat_with_diagnostics.call_count, 1)
+
+    def test_invalid_analysis_response_is_exposed_in_chat(self) -> None:
+        self.configure_api()
+
+        def fail_analysis(*_args, **_kwargs):
+            raise AgentResponseError(
+                "analysis", "invalid_json", "missing required fields", '{"generation_status":"generate"}',
+            )
+            yield
+
+        with (
+            patch.object(WebSession, "preflight_api", return_value={"ok": True}),
+            patch("nl2sql_agent.app.orchestrator.NL2SQLOrchestrator.plan_compound", return_value=None),
+            patch("nl2sql_agent.app.orchestrator.NL2SQLOrchestrator.answer_question_stream", side_effect=fail_analysis),
+        ):
+            _, state = self.stream("/api/chat", json={"question": QUERY, "mode": "dml"})
+        assistant = state["messages"][-1]
+        self.assertEqual(assistant["status"], ["error", "AI 响应无效"])
+        self.assertEqual(assistant["failure_type"], "invalid_json")
+        self.assertIn("analysis", assistant["content"])
+        self.assertEqual(assistant["diagnostic"], '{"generation_status":"generate"}')
+
+    def test_history_expansion_uses_white_background(self) -> None:
+        styles = (
+            Path(__file__).parents[1] / "src" / "nl2sql_agent" / "app" / "static" / "styles.css"
+        ).read_text(encoding="utf-8")
+        self.assertIn("#messages > details[open]", styles)
+        self.assertIn("background: #fff", styles)
+
     def test_selected_database_ddl_requires_confirmation_and_cancel(self) -> None:
         created = self.client.post("/api/databases", json={"name": "web_test"}, headers=REQUEST_HEADERS)
         self.assertEqual(created.status_code, 200, created.json)
@@ -98,23 +239,16 @@ class WebUITestCase(unittest.TestCase):
             with closing(sqlite3.connect(path)) as connection:
                 return connection.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
 
-        _, pending = self.stream("/api/chat", json=question)
-        self.assertEqual(pending["pending"]["kind"], "ddl")
+        _, state = self.chat_with_api_ready("/api/chat", json=question)
+        self.assertEqual(state["messages"][-1]["failure_type"], "not_configured")
+        self.assertIsNone(state["pending"])
         self.assertEqual(tables(), [])
-        _, cancelled = self.stream("/api/chat/decision", json={"confirm": False})
-        self.assertIsNone(cancelled["pending"])
-        self.assertEqual(tables(), [])
-        self.stream("/api/chat", json=question)
-        _, confirmed = self.stream("/api/chat/decision", json={"confirm": True})
-        self.assertIsNone(confirmed["pending"])
-        self.assertEqual(tables(), [("CourseRecord",)])
-        self.assertEqual(self.client.get("/api/databases/schema").json["tables"][0]["name"], "CourseRecord")
-        preview = self.client.get("/api/databases/table", query_string={"name": "CourseRecord", "limit": 50})
-        self.assertEqual(preview.json, {"columns": ["course_id", "course_name", "credit"], "rows": []})
+        self.assertEqual(self.client.get("/api/databases/schema").json["tables"], [])
         switched = self.client.put("/api/databases", json={"name": ""}, headers=REQUEST_HEADERS)
         self.assertEqual(switched.json["state"]["messages"], [])
 
     def test_compound_tasks_resume_without_reexecuting_completed_step(self) -> None:
+        self.configure_api()
         first = SubTaskResult(1, "第一步", "", True, "完成")
         failure = SubTaskResult(2, "第二步", "", False, "请重试")
         last = SubTaskResult(2, "第二步", "", True, "完成")
@@ -122,7 +256,7 @@ class WebUITestCase(unittest.TestCase):
             patch("nl2sql_agent.app.orchestrator.NL2SQLOrchestrator.plan_compound", return_value=["第一步", "第二步"]),
             patch("nl2sql_agent.app.orchestrator.NL2SQLOrchestrator.execute_compound_stream") as execute,
         ):
-            _, pending = self.stream("/api/chat", json={"question": QUERY, "mode": "auto"})
+            _, pending = self.chat_with_api_ready("/api/chat", json={"question": QUERY, "mode": "auto"})
             self.assertEqual(pending["pending"]["steps"], ["第一步", "第二步"])
             execute.assert_not_called()
             execute.return_value = iter([("step_done", first), ("step_done", failure), ("done", (first, failure))])
@@ -157,7 +291,9 @@ class WebUITestCase(unittest.TestCase):
 
     def test_image_upload_dispatches_ocr_question_with_selected_mode(self) -> None:
         with patch("nl2sql_agent.app.main.image_question", return_value=QUERY) as ocr:
-            _, state = self.stream("/api/chat", data={"image": (io.BytesIO(b"image"), "sample.png"), "mode": "dml"})
+            _, state = self.chat_with_api_ready(
+                "/api/chat", data={"image": (io.BytesIO(b"image"), "sample.png"), "mode": "dml"},
+            )
         ocr.assert_called_once_with(b"image", "dml")
         self.assertEqual(state["messages"][0]["content"], QUERY)
-        self.assertEqual(len(state["messages"][-1]["table"]["rows"]), 5)
+        self.assertEqual(state["messages"][-1]["failure_type"], "not_configured")

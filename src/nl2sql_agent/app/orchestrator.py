@@ -5,17 +5,15 @@ from typing import Iterator
 
 from nl2sql_agent.app.config import Settings
 from nl2sql_agent.core.database_registry import load_database_registry
-from nl2sql_agent.core.database_router import DatabaseRouter
+from nl2sql_agent.core.database_router import DatabaseRouteError, DatabaseRouter
 from nl2sql_agent.core.example_retriever import ExampleRetriever
 from nl2sql_agent.core.llm_client import LLMProfile, OpenAICompatibleLLM
 from nl2sql_agent.core.models import AgentTrace, ExampleCandidate, ExecutionConfirmation, NL2SQLResponse, OPERATION_MODE_AUTO, OPERATION_MODE_DDL, OPERATION_MODE_DML, OPERATION_MODE_QUERY, PipelineResult, QueryExecution, SemanticInterpretation, StageUpdate, SubTaskResult, ValidationResult
-from nl2sql_agent.core.multi_agent import AnswerAgent, QueryAnalysisAgent, SQLGenerationAgent, SemanticThinkingAgent
+from nl2sql_agent.core.multi_agent import AgentResponseError, AnswerAgent, QueryAnalysisAgent, SQLGenerationAgent, SemanticThinkingAgent
 from nl2sql_agent.core.prompt_builder import PromptBuilder
 from nl2sql_agent.core.query_analyzer import QueryAnalyzer
-from nl2sql_agent.core.result_explainer import ResultExplainer
 from nl2sql_agent.core.schema_retriever import SchemaRetriever
 from nl2sql_agent.core.sql_executor import SQLiteExecutor
-from nl2sql_agent.core.sql_generator import SQLGenerator
 from nl2sql_agent.core.sql_validator import SQLValidator
 
 
@@ -24,13 +22,6 @@ class NL2SQLOrchestrator:
     settings: Settings
 
     def __post_init__(self) -> None:
-        self.prompt_builder = PromptBuilder()
-        self.database_registry = load_database_registry(self.settings)
-        self.default_database_id = "chinook" if "chinook" in self.database_registry else next(iter(self.database_registry))
-        self.database_router = DatabaseRouter(self.database_registry, self.default_database_id)
-        self.router_seed_analyzer = QueryAnalyzer()
-        self.example_retriever = ExampleRetriever(self.database_registry)
-        self.sql_validator = SQLValidator()
         self.llm_client = OpenAICompatibleLLM(
             api_key=self.settings.llm_api_key,
             base_url=self.settings.llm_base_url,
@@ -38,6 +29,15 @@ class NL2SQLOrchestrator:
             timeout_seconds=self.settings.llm_timeout_seconds,
             enable_thinking=self.settings.llm_enable_thinking,
         )
+        if not self.llm_client.is_available():
+            raise AgentResponseError("API 连接", "not_configured", "请先配置可用的 API Key、服务地址和模型。")
+        self.prompt_builder = PromptBuilder()
+        self.database_registry = load_database_registry(self.settings)
+        self.default_database_id = "chinook" if "chinook" in self.database_registry else next(iter(self.database_registry))
+        self.database_router = DatabaseRouter(self.database_registry, self.default_database_id)
+        self.router_seed_analyzer = QueryAnalyzer()
+        self.example_retriever = ExampleRetriever(self.database_registry)
+        self.sql_validator = SQLValidator()
         self.thinking_agent = SemanticThinkingAgent(
             self.llm_client,
             self.prompt_builder,
@@ -51,7 +51,6 @@ class NL2SQLOrchestrator:
         self.answer_agent = AnswerAgent(
             self.llm_client,
             self.prompt_builder,
-            ResultExplainer(),
             LLMProfile(
                 model=self.settings.llm_answer_model,
                 temperature=0.2,
@@ -59,25 +58,18 @@ class NL2SQLOrchestrator:
                 enable_thinking=False,
             ),
         )
-        self.query_analyzers: dict[str, QueryAnalyzer] = {}
         self.schema_retrievers: dict[str, SchemaRetriever] = {}
-        self.rule_sql_generators: dict[str, SQLGenerator] = {}
         self.analysis_agents: dict[str, QueryAnalysisAgent] = {}
         self.generation_agents: dict[str, SQLGenerationAgent] = {}
         self.executors: dict[str, SQLiteExecutor] = {}
 
         for database_id, context in self.database_registry.items():
-            analyzer = QueryAnalyzer(context.semantic_layer)
             retriever = SchemaRetriever(context.schema_catalog, context.semantic_layer)
-            sql_generator = SQLGenerator(context.examples, database_id=database_id)
 
-            self.query_analyzers[database_id] = analyzer
             self.schema_retrievers[database_id] = retriever
-            self.rule_sql_generators[database_id] = sql_generator
             self.analysis_agents[database_id] = QueryAnalysisAgent(
                 self.llm_client,
                 self.prompt_builder,
-                analyzer,
                 context.semantic_layer,
                 LLMProfile(
                     model=self.settings.llm_analysis_model,
@@ -89,7 +81,6 @@ class NL2SQLOrchestrator:
             self.generation_agents[database_id] = SQLGenerationAgent(
                 self.llm_client,
                 self.prompt_builder,
-                sql_generator,
                 LLMProfile(
                     model=self.settings.llm_generation_model,
                     temperature=0.0,
@@ -105,26 +96,16 @@ class NL2SQLOrchestrator:
         return pipeline
 
     def _prepare_pipeline(self, question: str, operation_mode: str = OPERATION_MODE_QUERY) -> tuple[PipelineResult, AgentTrace]:
-        routed_database = self.database_router.route(question, self.router_seed_analyzer.analyze(question))
+        try:
+            routed_database = self.database_router.route(question, self.router_seed_analyzer.analyze(question))
+        except DatabaseRouteError as error:
+            raise AgentResponseError("数据库路由", "no_match", str(error)) from error
         analysis_agent = self.analysis_agents[routed_database.database_id]
         schema_retriever = self.schema_retrievers[routed_database.database_id]
-        database_examples = self.database_registry[routed_database.database_id].examples
 
         analysis, analysis_trace = analysis_agent.analyze(question, operation_mode)
-        if not question.strip():
-            pipeline = PipelineResult(
-                analysis=analysis,
-                retrievals=(),
-                example_candidates=tuple(database_examples[:3]),
-                routed_database=routed_database,
-                operation_mode=operation_mode,
-            )
-            return pipeline, analysis_trace
-
         retrievals = schema_retriever.retrieve(question, analysis.tokens, analysis=analysis)
         example_candidates = self.example_retriever.retrieve(question, analysis, routed_database.database_id, limit=8)
-        if not example_candidates:
-            example_candidates = tuple(database_examples[:5])
         pipeline = PipelineResult(
             analysis=analysis,
             retrievals=retrievals,
@@ -156,21 +137,21 @@ class NL2SQLOrchestrator:
         confirmed_message = self._build_stage_message("confirmation", "已收到二次确认，开始执行 DDL SQL。")
         stage_updates.append(confirmed_message)
         database = response.pipeline.routed_database
-        database_id = database.database_id if database is not None else self.default_database_id
+        if database is None:
+            raise RuntimeError("DDL 确认响应缺少已路由的数据库。")
+        database_id = database.database_id
         execution = self._execute_sql(response.final_sql, traces, database_id, database)
         execution_message = self._build_execution_stage_message(execution)
         stage_updates.append(execution_message)
-        answer_text = response.answer_text
-        if execution is not None:
-            answer_text, answer_trace = self.answer_agent.answer(
-                response.pipeline.analysis.original_question,
-                response.final_sql,
-                execution,
-                response.operation_mode,
-            )
-            traces.append(answer_trace)
-            answer_message = self._build_stage_message("answer", "结果解释完成，正在整理最终回答。")
-            stage_updates.append(answer_message)
+        answer_text, answer_trace = self.answer_agent.answer(
+            response.pipeline.analysis.original_question,
+            response.final_sql,
+            execution,
+            response.operation_mode,
+        )
+        traces.append(answer_trace)
+        answer_message = self._build_stage_message("answer", "AI 结果解释完成，正在整理最终回答。")
+        stage_updates.append(answer_message)
 
         return replace(
             response,
@@ -196,27 +177,6 @@ class NL2SQLOrchestrator:
         )
         stage_updates.append(analysis_message)
         yield "stage", analysis_message
-        if not question.strip():
-            validation = ValidationResult(is_valid=False, message="问题为空，请先输入自然语言问题")
-            response = NL2SQLResponse(
-                pipeline=pipeline,
-                prompt="",
-                draft=None,
-                validation=validation,
-                semantic_interpretation=None,
-                final_sql=None,
-                execution=QueryExecution(
-                    succeeded=False,
-                    sql="",
-                    error_message=validation.message,
-                ),
-                answer_text=validation.message,
-                agent_traces=tuple(traces),
-                stage_updates=tuple(stage_updates),
-                operation_mode=operation_mode,
-            )
-            yield "final", response
-            return
 
         if pipeline.analysis.generation_status != "generate":
             reason = pipeline.analysis.generation_reason or (
@@ -251,28 +211,19 @@ class NL2SQLOrchestrator:
             yield "final", response
             return
 
-        write_intents = {"insert", "update", "delete", "create", "alter", "drop"}
-        should_run_thinking = operation_mode != OPERATION_MODE_DDL and not any(tag in write_intents for tag in pipeline.analysis.intent_tags)
-        if should_run_thinking:
-            semantic_interpretation, thinking_trace = self.thinking_agent.interpret(
-                question,
-                pipeline.analysis,
-                pipeline.retrievals,
+        semantic_interpretation, thinking_trace = self.thinking_agent.interpret(
+            question,
+            pipeline.analysis,
+            pipeline.retrievals,
+        )
+        traces.append(thinking_trace)
+        if semantic_interpretation.rewritten_question.strip() != question.strip():
+            thinking_message = self._build_stage_message(
+                "thinking",
+                f"语义解释完成，已将问题澄清为“{semantic_interpretation.rewritten_question}”。",
             )
-            traces.append(thinking_trace)
-            if semantic_interpretation is None:
-                thinking_message = self._build_stage_message("thinking", "语义解释阶段已完成，本次无需额外语义改写。")
-            elif semantic_interpretation.rewritten_question.strip() != question.strip():
-                thinking_message = self._build_stage_message(
-                    "thinking",
-                    f"语义解释完成，已将问题澄清为“{semantic_interpretation.rewritten_question}”。",
-                )
-            else:
-                thinking_message = self._build_stage_message("thinking", "语义解释阶段已完成，保留原始问题语义继续执行。")
         else:
-            semantic_interpretation = None
-            traces.append(AgentTrace("thinking_agent", "skip", "当前模式或意图无需 thinking 语义改写。"))
-            thinking_message = self._build_stage_message("thinking", "当前模式无需额外语义改写，直接进入 SQL 生成。")
+            thinking_message = self._build_stage_message("thinking", "AI 已确认原问题语义，继续生成 SQL。")
         stage_updates.append(thinking_message)
         yield "stage", thinking_message
 
@@ -280,31 +231,26 @@ class NL2SQLOrchestrator:
         generation_retrievals = pipeline.retrievals
         generation_examples = pipeline.example_candidates
         generation_database = pipeline.routed_database
-        if (
-            semantic_interpretation is not None
-            and semantic_interpretation.rewritten_question
-            and semantic_interpretation.rewritten_question.strip() != question.strip()
-        ):
-            previous_database_id = generation_database.database_id if generation_database is not None else self.default_database_id
+        rewritten_question = semantic_interpretation.rewritten_question.strip()
+        if rewritten_question != question.strip():
+            previous_database_id = generation_database.database_id
             rerouted_database = self.database_router.route(
-                semantic_interpretation.rewritten_question,
-                self.router_seed_analyzer.analyze(semantic_interpretation.rewritten_question),
+                rewritten_question,
+                self.router_seed_analyzer.analyze(rewritten_question),
             )
             generation_database = rerouted_database
-            generation_analysis, refreshed_analysis_trace = self.analysis_agents[rerouted_database.database_id].analyze(semantic_interpretation.rewritten_question, operation_mode)
+            generation_analysis, refreshed_analysis_trace = self.analysis_agents[rerouted_database.database_id].analyze(rewritten_question, operation_mode)
             generation_retrievals = self.schema_retrievers[rerouted_database.database_id].retrieve(
-                semantic_interpretation.rewritten_question,
+                rewritten_question,
                 generation_analysis.tokens,
                 analysis=generation_analysis,
             )
             generation_examples = self.example_retriever.retrieve(
-                semantic_interpretation.rewritten_question,
+                rewritten_question,
                 generation_analysis,
                 rerouted_database.database_id,
                 limit=8,
             )
-            if not generation_examples:
-                generation_examples = tuple(self.database_registry[rerouted_database.database_id].examples[:5])
             pipeline = PipelineResult(
                 analysis=generation_analysis,
                 retrievals=generation_retrievals,
@@ -341,7 +287,7 @@ class NL2SQLOrchestrator:
             stage_updates.append(refresh_message)
             yield "stage", refresh_message
 
-        active_database_id = generation_database.database_id if generation_database is not None else self.default_database_id
+        active_database_id = generation_database.database_id
         draft, generation_trace, prompt, generation_diagnostics = self.generation_agents[active_database_id].generate(
             question,
             generation_analysis,
@@ -463,13 +409,11 @@ class NL2SQLOrchestrator:
         stage_updates.append(execution_message)
         yield "stage", execution_message
 
-        answer_text = "当前未返回结果。"
-        if execution is not None:
-            answer_text, answer_trace = self.answer_agent.answer(question, current_sql or "", execution, operation_mode)
-            traces.append(answer_trace)
-            answer_message = self._build_stage_message("answer", "结果解释完成，正在整理最终回答。")
-            stage_updates.append(answer_message)
-            yield "stage", answer_message
+        answer_text, answer_trace = self.answer_agent.answer(question, current_sql, execution, operation_mode)
+        traces.append(answer_trace)
+        answer_message = self._build_stage_message("answer", "AI 结果解释完成，正在整理最终回答。")
+        stage_updates.append(answer_message)
+        yield "stage", answer_message
 
         response = NL2SQLResponse(
             pipeline=pipeline,
@@ -531,8 +475,8 @@ class NL2SQLOrchestrator:
     def _build_analysis_trace(self, analysis_trace: AgentTrace, pipeline: PipelineResult, prefix: str | None = None) -> AgentTrace:
         routed_database = pipeline.routed_database
         detail = (
-            f"db={routed_database.database_id if routed_database is not None else self.default_database_id}; "
-            f"route_reason={routed_database.reason if routed_database is not None else '默认库'}; "
+            f"db={routed_database.database_id}; "
+            f"route_reason={routed_database.reason}; "
             f"{analysis_trace.detail}; retrievals={[hit.table_name for hit in pipeline.retrievals[:4]]}"
         )
         if prefix:
@@ -558,8 +502,8 @@ class NL2SQLOrchestrator:
 
     def plan_compound(self, question: str) -> list[str] | None:
         if not self.llm_client.is_available():
-            return None
-        resp = self.llm_client.chat(
+            raise AgentResponseError("任务规划", "not_configured", "未配置可用的 API Key 或模型。")
+        result = self.llm_client.chat_with_diagnostics(
             system_prompt=(
                 "你是任务规划器。SQLite 一次只能执行一条 SQL，所以「创建三张表」必须拆成三步。\n"
                 "输出格式（严格遵守）：\n"
@@ -575,10 +519,14 @@ class NL2SQLOrchestrator:
             max_tokens=10240,
             enable_thinking=False,
         )
-        if resp is None:
+        if result.response is None:
+            raise AgentResponseError(
+                "任务规划", result.failure_type or "empty_response",
+                result.failure_message or "API 未返回任务规划。",
+            )
+        text = result.response.content.strip()
+        if text.upper() == "SINGLE":
             return None
-        text = resp.content.strip()
-        # lenient: look for numbered items anywhere in the response
         import re
         tasks: list[str] = []
         for ln in text.splitlines():
@@ -588,10 +536,16 @@ class NL2SQLOrchestrator:
                 task = ln[m.end():].strip()
                 if task:
                     tasks.append(task)
-        return tasks if len(tasks) >= 2 else None
+        if text.startswith("MULTI") and len(tasks) >= 2:
+            return tasks
+        raise AgentResponseError(
+            "任务规划", "invalid_output",
+            "响应必须为 SINGLE，或以 MULTI 开头并包含至少两条子任务。",
+            AgentResponseError.response_preview(text),
+        )
 
     @staticmethod
-    def _detect_subtask_mode(description: str, fallback: str) -> str:
+    def _detect_subtask_mode(description: str, default_mode: str) -> str:
         upper = description.upper()
         ddl_keywords = (
             "CREATE", "ALTER", "DROP", "建表", "删表", "加列", "添加字段",
@@ -599,7 +553,7 @@ class NL2SQLOrchestrator:
         )
         if any(kw in upper for kw in ddl_keywords):
             return OPERATION_MODE_DDL
-        return fallback
+        return default_mode
 
     def execute_subtask(self, description: str, operation_mode: str) -> NL2SQLResponse:
         final: NL2SQLResponse | None = None

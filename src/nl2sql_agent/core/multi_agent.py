@@ -7,14 +7,25 @@ import sqlglot
 from sqlglot import exp
 
 from nl2sql_agent.core.llm_client import LLMProfile, OpenAICompatibleLLM
-from nl2sql_agent.core.models import AgentTrace, ExampleCandidate, GenerationDiagnostics, OPERATION_MODE_AUTO, OPERATION_MODE_DDL, OPERATION_MODE_DML, OPERATION_MODE_QUERY, QueryAnalysis, QueryExecution, RetrievalHit, RoutedDatabase, SQLDraft, SemanticInterpretation, TableProfile
+from nl2sql_agent.core.models import AgentTrace, ExampleCandidate, GenerationDiagnostics, OPERATION_MODE_DDL, OPERATION_MODE_DML, OPERATION_MODE_QUERY, QueryAnalysis, QueryExecution, RetrievalHit, RoutedDatabase, SQLDraft, SemanticInterpretation, TableProfile
 from nl2sql_agent.core.prompt_builder import PromptBuilder
-from nl2sql_agent.core.result_explainer import ResultExplainer
-from nl2sql_agent.core.sql_generator import SQLGenerator
 
 
 CODE_BLOCK_PATTERN = re.compile(r"^```(?:json|sql)?\s*|\s*```$", re.IGNORECASE)
 FENCED_BLOCK_PATTERN = re.compile(r"```(?:[A-Za-z0-9_+-]+)?\s*(.*?)```", re.IGNORECASE | re.DOTALL)
+
+
+class AgentResponseError(RuntimeError):
+    def __init__(self, stage: str, failure_type: str, reason: str, preview: str = ""):
+        super().__init__(f"{stage} 阶段响应无效（{failure_type}）：{reason}")
+        self.stage = stage
+        self.failure_type = failure_type
+        self.reason = reason
+        self.preview = preview
+
+    @staticmethod
+    def response_preview(content: str) -> str:
+        return " ".join(content.split())[:300] or "<empty>"
 
 
 class SemanticThinkingAgent:
@@ -28,50 +39,39 @@ class SemanticThinkingAgent:
         question: str,
         analysis: QueryAnalysis,
         retrievals: tuple[RetrievalHit, ...],
-    ) -> tuple[SemanticInterpretation | None, AgentTrace]:
-        if not self._needs_reasoning(question, analysis):
-            interpretation = SemanticInterpretation(
-                rewritten_question=question,
-                resolved_metric=(analysis.metric_hints[0] if analysis.metric_hints else ""),
-                resolved_entity=(analysis.entity_hints[0] if analysis.entity_hints else ""),
-                assumptions=(),
-                confidence=0.95,
+    ) -> tuple[SemanticInterpretation, AgentTrace]:
+        if not self.llm.is_available():
+            raise AgentResponseError("语义澄清", "not_configured", "未配置可用的 API Key 或模型。")
+        prompt = self.prompt_builder.build_thinking_prompt(question, retrievals, analysis)
+        result = self.llm.chat_with_diagnostics(
+            system_prompt="You are a semantic interpretation agent for ambiguous analytics questions.",
+            user_prompt=prompt,
+            model=self.profile.model,
+            temperature=self.profile.temperature,
+            max_tokens=self.profile.max_tokens,
+            enable_thinking=self.profile.enable_thinking,
+        )
+        if result.response is None:
+            raise AgentResponseError(
+                "语义澄清", result.failure_type or "empty_response",
+                result.failure_message or "API 未返回语义解释。",
             )
-            return interpretation, AgentTrace("thinking_agent", "skip", "问题语义足够明确，跳过 thinking 层")
-
-        if self.llm.is_available():
-            prompt = self.prompt_builder.build_thinking_prompt(question, retrievals, analysis)
-            response = self.llm.chat(
-                system_prompt="You are a semantic interpretation agent for ambiguous analytics questions.",
-                user_prompt=prompt,
-                model=self.profile.model,
-                temperature=self.profile.temperature,
-                max_tokens=self.profile.max_tokens,
-                enable_thinking=self.profile.enable_thinking,
+        interpretation = self._parse_interpretation(result.response.content)
+        if interpretation is None:
+            raise AgentResponseError(
+                "语义澄清", "invalid_json",
+                "响应必须是包含有效 rewritten_question、assumptions 和 confidence 的 JSON。",
+                AgentResponseError.response_preview(result.response.content),
             )
-            interpretation = self._parse_interpretation(response.content if response is not None else "", question, analysis)
-            if interpretation is not None:
-                return interpretation, AgentTrace(
-                    "thinking_agent",
-                    "llm",
-                    f"已使用 thinking LLM 将模糊问题解释为：{interpretation.rewritten_question}",
-                )
-
-        interpretation = self._fallback_interpretation(question, analysis)
         return interpretation, AgentTrace(
             "thinking_agent",
-            "fallback_rule" if self.llm.is_available() else "rule_only",
-            f"thinking LLM 不可用或解析失败，回退到本地语义解释：{interpretation.rewritten_question}",
+            "llm",
+            f"已使用 thinking LLM 将问题解释为：{interpretation.rewritten_question}",
         )
-
-    def _needs_reasoning(self, question: str, analysis: QueryAnalysis) -> bool:
-        return bool(analysis.ambiguous_terms or any(term in question for term in ("火", "热门", "经典", "受欢迎", "最好", "最差")))
 
     def _parse_interpretation(
         self,
         content: str,
-        original_question: str,
-        analysis: QueryAnalysis,
     ) -> SemanticInterpretation | None:
         cleaned = CODE_BLOCK_PATTERN.sub("", content.strip())
         try:
@@ -79,110 +79,85 @@ class SemanticThinkingAgent:
         except json.JSONDecodeError:
             return None
 
+        if not isinstance(payload, dict):
+            return None
         rewritten_question = str(payload.get("rewritten_question") or "").strip()
-        if not rewritten_question:
+        assumptions = payload.get("assumptions")
+        confidence = payload.get("confidence")
+        if (
+            not rewritten_question
+            or not isinstance(assumptions, list)
+            or any(not isinstance(item, str) for item in assumptions)
+            or isinstance(confidence, bool)
+            or not isinstance(confidence, (int, float))
+            or not 0 <= confidence <= 1
+        ):
             return None
 
-        assumptions = payload.get("assumptions") or []
-        if not isinstance(assumptions, list):
-            assumptions = [str(assumptions)]
-
-        try:
-            confidence = float(payload.get("confidence", 0.0))
-        except (TypeError, ValueError):
-            confidence = 0.0
+        resolved_metric = payload.get("resolved_metric")
+        resolved_entity = payload.get("resolved_entity")
+        if not isinstance(resolved_metric, str) or not isinstance(resolved_entity, str):
+            return None
 
         return SemanticInterpretation(
             rewritten_question=rewritten_question,
-            resolved_metric=str(payload.get("resolved_metric") or (analysis.metric_hints[0] if analysis.metric_hints else "")).strip(),
-            resolved_entity=str(payload.get("resolved_entity") or (analysis.entity_hints[0] if analysis.entity_hints else "")).strip(),
-            assumptions=tuple(str(item) for item in assumptions if str(item).strip()),
+            resolved_metric=resolved_metric.strip(),
+            resolved_entity=resolved_entity.strip(),
+            assumptions=tuple(item.strip() for item in assumptions if item.strip()),
             confidence=confidence,
         )
-
-    def _fallback_interpretation(self, question: str, analysis: QueryAnalysis) -> SemanticInterpretation:
-        rewritten_question = question
-        resolved_metric = analysis.metric_hints[0] if analysis.metric_hints else ""
-        resolved_entity = analysis.entity_hints[0] if analysis.entity_hints else ""
-        assumptions: list[str] = []
-
-        if any(term in question for term in ("火", "热门", "受欢迎")) and any(term in question for term in ("专辑",)):
-            rewritten_question = question.replace("最火", "销量最高").replace("热门", "销量最高").replace("火", "销量高")
-            resolved_metric = "购买量"
-            resolved_entity = "专辑"
-            assumptions.append("当前数据库没有播放量，专辑热度默认按购买次数衡量，并以销售额作为次级排序。")
-        elif any(term in question for term in ("经典",)) and any(term in question for term in ("歌曲", "曲目")):
-            rewritten_question = question.replace("经典", "购买量最高")
-            resolved_metric = "购买量"
-            resolved_entity = "歌曲"
-            assumptions.append("数据库缺少主观评分字段，经典歌曲默认按购买量近似。")
-
-        if rewritten_question == question:
-            assumptions.append("未识别到更强的模糊定义信号，沿用原始问题语义。")
-
-        return SemanticInterpretation(
-            rewritten_question=rewritten_question,
-            resolved_metric=resolved_metric,
-            resolved_entity=resolved_entity,
-            assumptions=tuple(assumptions),
-            confidence=0.62 if assumptions else 0.9,
-        )
-
 
 class QueryAnalysisAgent:
     def __init__(
         self,
         llm: OpenAICompatibleLLM,
         prompt_builder: PromptBuilder,
-        fallback_analyzer,
         semantic_layer: dict,
         profile: LLMProfile,
     ):
         self.llm = llm
         self.prompt_builder = prompt_builder
-        self.fallback_analyzer = fallback_analyzer
         self.semantic_layer = semantic_layer
         self.profile = profile
 
     def analyze(self, question: str, operation_mode: str = OPERATION_MODE_QUERY) -> tuple[QueryAnalysis, AgentTrace]:
-        fallback_analysis = self.fallback_analyzer.analyze(question)
         if not question.strip():
-            return fallback_analysis, AgentTrace("analysis_agent", "skip", "问题为空，跳过 agent 分析")
-
-        if self.llm.is_available():
-            prompt = self.prompt_builder.build_analysis_prompt(question, self.semantic_layer, fallback_analysis, operation_mode)
-            response = self.llm.chat(
-                system_prompt="You are a semantic analysis agent for analytics questions.",
-                user_prompt=prompt,
-                model=self.profile.model,
-                temperature=self.profile.temperature,
-                max_tokens=self.profile.max_tokens,
-                enable_thinking=self.profile.enable_thinking,
-            )
-            analysis = self._parse_analysis(response.content if response is not None else "", question, fallback_analysis)
-            if analysis is not None:
-                detail = (
-                    f"已使用 analysis LLM 完成结构化分析: tokens={list(analysis.tokens)}, "
-                    f"intents={list(analysis.intent_tags)}, metrics={list(analysis.metric_hints)}, "
-                    f"entities={list(analysis.entity_hints)}, ambiguous={list(analysis.ambiguous_terms)}, "
-                    f"generation_status={analysis.generation_status}"
-                )
-                return analysis, AgentTrace("analysis_agent", "llm", detail)
-
-        strategy = "fallback_rule" if self.llm.is_available() else "rule_only"
-        detail = (
-            f"analysis LLM 不可用或未返回有效 JSON，回退到本地分析: tokens={list(fallback_analysis.tokens)}, "
-            f"intents={list(fallback_analysis.intent_tags)}, metrics={list(fallback_analysis.metric_hints)}, "
-            f"entities={list(fallback_analysis.entity_hints)}, ambiguous={list(fallback_analysis.ambiguous_terms)}, "
-            f"generation_status={fallback_analysis.generation_status}"
+            raise ValueError("问题不能为空。")
+        if not self.llm.is_available():
+            raise AgentResponseError("问题分析", "not_configured", "未配置可用的 API Key 或模型。")
+        prompt = self.prompt_builder.build_analysis_prompt(question, self.semantic_layer, operation_mode=operation_mode)
+        result = self.llm.chat_with_diagnostics(
+            system_prompt="You are a semantic analysis agent for analytics questions.",
+            user_prompt=prompt,
+            model=self.profile.model,
+            temperature=self.profile.temperature,
+            max_tokens=self.profile.max_tokens,
+            enable_thinking=self.profile.enable_thinking,
         )
-        return fallback_analysis, AgentTrace("analysis_agent", strategy, detail)
+        if result.response is None:
+            raise AgentResponseError(
+                "问题分析", result.failure_type or "empty_response",
+                result.failure_message or "API 未返回结构化分析。",
+            )
+        analysis = self._parse_analysis(result.response.content, question)
+        if analysis is None:
+            raise AgentResponseError(
+                "问题分析", "invalid_json",
+                "响应必须是包含全部规定字段且类型正确的 JSON。",
+                AgentResponseError.response_preview(result.response.content),
+            )
+        detail = (
+            f"已使用 analysis LLM 完成结构化分析: tokens={list(analysis.tokens)}, "
+            f"intents={list(analysis.intent_tags)}, metrics={list(analysis.metric_hints)}, "
+            f"entities={list(analysis.entity_hints)}, ambiguous={list(analysis.ambiguous_terms)}, "
+            f"generation_status={analysis.generation_status}"
+        )
+        return analysis, AgentTrace("analysis_agent", "llm", detail)
 
     def _parse_analysis(
         self,
         content: str,
         original_question: str,
-        fallback_analysis: QueryAnalysis,
     ) -> QueryAnalysis | None:
         cleaned = CODE_BLOCK_PATTERN.sub("", content.strip())
         try:
@@ -190,73 +165,54 @@ class QueryAnalysisAgent:
         except json.JSONDecodeError:
             return None
 
-        normalized_question = str(payload.get("normalized_question") or fallback_analysis.normalized_question).strip().lower()
-        if not normalized_question:
-            normalized_question = fallback_analysis.normalized_question
+        if not isinstance(payload, dict):
+            return None
+
+        string_fields = (
+            "normalized_question", "generation_reason",
+        )
+        array_fields = ("tokens", "intent_tags", "metric_hints", "entity_hints", "ambiguous_terms")
+        if any(not isinstance(payload.get(field), str) or not payload[field].strip() for field in string_fields):
+            return None
+        if any(
+            not isinstance(payload.get(field), list)
+            or any(not isinstance(item, str) for item in payload[field])
+            for field in array_fields
+        ):
+            return None
+        if payload.get("time_grain") not in (None, "year", "month", "day"):
+            return None
+        top_k = payload.get("top_k")
+        if top_k is not None and (type(top_k) is not int or top_k <= 0):
+            return None
+        if type(payload.get("is_follow_up")) is not bool:
+            return None
+        generation_status = payload.get("generation_status")
+        if not isinstance(generation_status, str) or generation_status not in {
+            "generate", "unsupported", "irrelevant",
+        }:
+            return None
 
         return QueryAnalysis(
             original_question=original_question,
-            normalized_question=normalized_question,
-            tokens=self._coerce_string_tuple(payload.get("tokens"), fallback_analysis.tokens),
-            intent_tags=self._coerce_string_tuple(payload.get("intent_tags"), fallback_analysis.intent_tags),
-            metric_hints=self._coerce_string_tuple(payload.get("metric_hints"), fallback_analysis.metric_hints),
-            entity_hints=self._coerce_string_tuple(payload.get("entity_hints"), fallback_analysis.entity_hints),
-            ambiguous_terms=self._coerce_string_tuple(payload.get("ambiguous_terms"), fallback_analysis.ambiguous_terms),
-            time_grain=self._coerce_time_grain(payload.get("time_grain"), fallback_analysis.time_grain),
-            top_k=self._coerce_top_k(payload.get("top_k"), fallback_analysis.top_k),
-            is_follow_up=self._coerce_bool(payload.get("is_follow_up"), fallback_analysis.is_follow_up),
-            generation_status=self._coerce_generation_status(payload.get("generation_status"), fallback_analysis.generation_status),
-            generation_reason=str(payload.get("generation_reason") or fallback_analysis.generation_reason).strip(),
+            normalized_question=payload["normalized_question"].strip().lower(),
+            tokens=tuple(dict.fromkeys(item.strip().lower() for item in payload["tokens"] if item.strip())),
+            intent_tags=tuple(dict.fromkeys(item.strip().lower() for item in payload["intent_tags"] if item.strip())),
+            metric_hints=tuple(dict.fromkeys(item.strip().lower() for item in payload["metric_hints"] if item.strip())),
+            entity_hints=tuple(dict.fromkeys(item.strip().lower() for item in payload["entity_hints"] if item.strip())),
+            ambiguous_terms=tuple(dict.fromkeys(item.strip().lower() for item in payload["ambiguous_terms"] if item.strip())),
+            time_grain=payload["time_grain"],
+            top_k=top_k,
+            is_follow_up=payload["is_follow_up"],
+            generation_status=payload["generation_status"],
+            generation_reason=payload["generation_reason"].strip(),
         )
-
-    def _coerce_string_tuple(self, value: object, fallback: tuple[str, ...]) -> tuple[str, ...]:
-        if isinstance(value, str):
-            items = [item.strip().lower() for item in value.split(",") if item.strip()]
-        elif isinstance(value, list):
-            items = [str(item).strip().lower() for item in value if str(item).strip()]
-        else:
-            items = []
-
-        if not items:
-            return fallback
-        return tuple(dict.fromkeys(items))
-
-    def _coerce_time_grain(self, value: object, fallback: str | None) -> str | None:
-        candidate = str(value or "").strip().lower()
-        if candidate in {"year", "month", "day"}:
-            return candidate
-        return fallback
-
-    def _coerce_top_k(self, value: object, fallback: int | None) -> int | None:
-        try:
-            candidate = int(value)
-        except (TypeError, ValueError):
-            return fallback
-        return candidate if candidate > 0 else fallback
-
-    def _coerce_bool(self, value: object, fallback: bool) -> bool:
-        if isinstance(value, bool):
-            return value
-        if isinstance(value, str):
-            normalized = value.strip().lower()
-            if normalized in {"true", "yes", "1"}:
-                return True
-            if normalized in {"false", "no", "0"}:
-                return False
-        return fallback
-
-    def _coerce_generation_status(self, value: object, fallback: str) -> str:
-        candidate = str(value or "").strip().lower()
-        if candidate in {"generate", "unsupported", "irrelevant"}:
-            return candidate
-        return fallback
 
 
 class SQLGenerationAgent:
-    def __init__(self, llm: OpenAICompatibleLLM, prompt_builder: PromptBuilder, fallback_generator: SQLGenerator, profile: LLMProfile):
+    def __init__(self, llm: OpenAICompatibleLLM, prompt_builder: PromptBuilder, profile: LLMProfile):
         self.llm = llm
         self.prompt_builder = prompt_builder
-        self.fallback_generator = fallback_generator
         self.profile = profile
 
     def generate(
@@ -280,40 +236,18 @@ class SQLGenerationAgent:
             operation_mode,
             schema_catalog,
         )
-        if self.llm.is_available():
-            llm_result = self.llm.chat_with_diagnostics(
-                system_prompt="You are a careful SQLite SQL generation agent.",
-                user_prompt=prompt,
-                model=self.profile.model,
-                temperature=self.profile.temperature,
-                max_tokens=self.profile.max_tokens,
-                enable_thinking=self.profile.enable_thinking,
-            )
-            response = llm_result.response
-            sanitized_sql = self._sanitize_sql(response.content if response is not None else "", operation_mode)
-            if sanitized_sql:
-                return (
-                    SQLDraft(
-                        sql=sanitized_sql,
-                        source="llm_generation_agent",
-                        rationale="由 LLM SQL Generation Agent 根据 schema、示例和语义解释生成。",
-                        prompt=prompt,
-                    ),
-                    AgentTrace("generation_agent", "llm", "已使用快速生成 LLM 生成 SQL"),
-                    prompt,
-                    None,
-                )
-            if response is not None:
-                diagnostics = GenerationDiagnostics(
-                    strategy="llm_invalid_output",
-                    message="LLM 已返回内容，但清洗后未提取到有效 SQL。",
-                    raw_response_preview=self._build_preview(response.content),
-                )
-                return None, AgentTrace(
-                    "generation_agent",
-                    "llm_invalid_output",
-                    self._build_invalid_output_message(response.content, operation_mode),
-                ), prompt, diagnostics
+        if not self.llm.is_available():
+            raise AgentResponseError("SQL 生成", "not_configured", "未配置可用的 API Key 或模型。")
+        llm_result = self.llm.chat_with_diagnostics(
+            system_prompt="You are a careful SQLite SQL generation agent.",
+            user_prompt=prompt,
+            model=self.profile.model,
+            temperature=self.profile.temperature,
+            max_tokens=self.profile.max_tokens,
+            enable_thinking=self.profile.enable_thinking,
+        )
+        response = llm_result.response
+        if response is None:
             diagnostics = GenerationDiagnostics(
                 strategy=llm_result.failure_type or "llm_call_failed",
                 message=llm_result.failure_message or "LLM 调用失败，未返回可用内容。",
@@ -323,24 +257,26 @@ class SQLGenerationAgent:
                 llm_result.failure_type or "llm_call_failed",
                 llm_result.failure_message or "LLM 调用失败，未返回可用内容。",
             ), prompt, diagnostics
-
-        fallback = self.fallback_generator.generate(
-            question,
-            analysis,
-            retrievals,
-            example_candidates,
-            prompt,
-            semantic_interpretation,
-        )
-        if fallback is not None:
-            return fallback, AgentTrace("generation_agent", "rule_only", "LLM 未启用，已使用本地规则与样例生成 SQL。"), prompt, None
-
-        detail = "SQL 生成失败：LLM 未启用，且当前数据库的本地规则与样例未能生成有效 SQL。"
+        sanitized_sql = self._sanitize_sql(response.content, operation_mode)
+        if sanitized_sql:
+            return (
+                SQLDraft(
+                    sql=sanitized_sql,
+                    source="llm_generation_agent",
+                    rationale="由 LLM SQL Generation Agent 根据 schema、示例和语义解释生成。",
+                    prompt=prompt,
+                ),
+                AgentTrace("generation_agent", "llm", "已使用 SQL 生成模型生成语句。"),
+                prompt,
+                None,
+            )
         diagnostics = GenerationDiagnostics(
-            strategy="failed",
-            message=detail,
+            strategy="llm_invalid_output",
+            message="LLM 已返回内容，但清洗后未提取到有效 SQL。",
+            raw_response_preview=self._build_preview(response.content),
         )
-        return None, AgentTrace("generation_agent", "failed", detail), prompt, diagnostics
+        detail = self._build_invalid_output_message(response.content, operation_mode)
+        return None, AgentTrace("generation_agent", "llm_invalid_output", detail), prompt, diagnostics
 
     def _build_invalid_output_message(self, content: str, operation_mode: str) -> str:
         if operation_mode == OPERATION_MODE_DML:
@@ -440,47 +376,40 @@ class SQLGenerationAgent:
         return True
 
 class AnswerAgent:
-    def __init__(self, llm: OpenAICompatibleLLM, prompt_builder: PromptBuilder, fallback_explainer: ResultExplainer, profile: LLMProfile):
+    def __init__(self, llm: OpenAICompatibleLLM, prompt_builder: PromptBuilder, profile: LLMProfile):
         self.llm = llm
         self.prompt_builder = prompt_builder
-        self.fallback_explainer = fallback_explainer
         self.profile = profile
 
     def answer(self, question: str, sql: str, execution: QueryExecution, operation_mode: str = OPERATION_MODE_QUERY) -> tuple[str, AgentTrace]:
-        if self.llm.is_available():
-            if execution.succeeded:
-                prompt = self.prompt_builder.build_answer_prompt(question, sql, execution, operation_mode)
-                response = self.llm.chat(
-                    system_prompt="You are a concise Chinese answer agent for analytics results.",
-                    user_prompt=prompt,
-                    model=self.profile.model,
-                    temperature=self.profile.temperature,
-                    max_tokens=self.profile.max_tokens,
-                    enable_thinking=self.profile.enable_thinking,
-                )
-                if response is not None and response.content.strip():
-                    return response.content.strip(), AgentTrace("answer_agent", "llm", "已使用快速回答 LLM 解释查询结果")
-            else:
-                error_msg = execution.error_message or "未知错误"
-                error_prompt = (
-                    f"用户想执行以下操作：{question}\n"
-                    f"生成的 SQL：{sql}\n"
-                    f"执行失败，原始错误信息：{error_msg}\n\n"
-                    "请用一句通俗易懂的中文解释执行失败的原因，并给出修正建议。控制在 60 字以内。"
-                )
-                response = self.llm.chat(
-                    system_prompt="你是数据库助教，用简洁中文解释 SQL 执行失败原因并给出修正建议。",
-                    user_prompt=error_prompt,
-                    model=self.profile.model,
-                    temperature=0.2,
-                    max_tokens=200,
-                    enable_thinking=False,
-                )
-                if response is not None and response.content.strip():
-                    return response.content.strip(), AgentTrace("answer_agent", "llm_error", "LLM 已解释错误原因")
-
-        return self.fallback_explainer.explain(question, execution, operation_mode), AgentTrace(
-            "answer_agent",
-            "fallback_rule" if self.llm.is_available() else "rule_only",
-            "使用本地解释器生成自然语言回答",
+        if not self.llm.is_available():
+            raise AgentResponseError("回答生成", "not_configured", "未配置可用的 API Key 或模型。")
+        if execution.succeeded:
+            prompt = self.prompt_builder.build_answer_prompt(question, sql, execution, operation_mode)
+        else:
+            prompt = (
+                f"用户想执行以下操作：{question}\n生成的 SQL：{sql}\n"
+                f"执行失败，原始错误信息：{execution.error_message or '未知错误'}\n"
+                "请用一句通俗易懂的中文解释失败原因，并给出修正建议。控制在 60 字以内。"
+            )
+        result = self.llm.chat_with_diagnostics(
+            system_prompt=(
+                "You are a concise Chinese answer agent for analytics results."
+                if execution.succeeded else "你是数据库助教，用简洁中文解释 SQL 执行失败原因并给出修正建议。"
+            ),
+            user_prompt=prompt,
+            model=self.profile.model,
+            temperature=0.2,
+            max_tokens=self.profile.max_tokens if execution.succeeded else 200,
+            enable_thinking=self.profile.enable_thinking if execution.succeeded else False,
+        )
+        if result.response is None:
+            raise AgentResponseError(
+                "回答生成", result.failure_type or "empty_response",
+                result.failure_message or "API 未返回回答内容。",
+            )
+        if not result.response.content.strip():
+            raise AgentResponseError("回答生成", "empty_content", "AI 返回的回答内容为空。")
+        return result.response.content.strip(), AgentTrace(
+            "answer_agent", "llm", "已使用 AI 根据执行结果生成回答。",
         )
